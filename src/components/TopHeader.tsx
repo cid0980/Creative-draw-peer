@@ -428,11 +428,11 @@ export function TopHeader(props: TopHeaderProps) {
       {/* Settings, Connectivity Test & Reconnect Control Center */}
       <Show when={settingsOpen()}>
         <div
-          class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/35 px-3 pt-14 pb-24"
+          class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 backdrop-blur-[2px] px-3 pt-14 pb-24"
           onPointerDown={() => setSettingsOpen(false)}
         >
           <div
-            class="studio-island w-full max-w-[380px] rounded-2xl p-4"
+            class="studio-modal w-full max-w-[380px] rounded-2xl p-4"
             onPointerDown={(e) => e.stopPropagation()}
           >
             <div class="mb-3 flex items-center justify-between gap-2">

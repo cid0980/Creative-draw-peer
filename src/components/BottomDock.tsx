@@ -10,6 +10,7 @@ import {
   Download,
   Eraser,
   FlaskConical,
+  GripHorizontal,
   MousePointer2,
   Pen,
   Shapes,
@@ -61,12 +62,60 @@ export function BottomDock(props: BottomDockProps) {
   const [activeCategory, setActiveCategory] = createSignal<StampCategory>('shapes');
   const [mathInput, setMathInput] = createSignal('');
   const [keyboardOffsetPx, setKeyboardOffsetPx] = createSignal(0);
+  const [calcDragOffset, setCalcDragOffset] = createSignal({ x: 0, y: 0 });
   let mathInputRef: HTMLInputElement | undefined;
+  let calcDragState: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null = null;
 
-  // Track Android / iOS on-screen virtual keyboard height so BottomDock & Calculator never get covered
+  const startCalcDrag = (e: PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const cur = calcDragOffset();
+    calcDragState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: cur.x,
+      origY: cur.y,
+    };
+  };
+
+  // Track Android / iOS on-screen virtual keyboard height + draggable Calculator card
   onMount(() => {
+    const onGlobalMove = (e: PointerEvent) => {
+      if (!calcDragState || e.pointerId !== calcDragState.pointerId) return;
+      const dx = e.clientX - calcDragState.startX;
+      const dy = e.clientY - calcDragState.startY;
+      const maxX = Math.max(24, window.innerWidth / 2 - 40);
+      const maxY = Math.max(120, window.innerHeight - 280);
+      setCalcDragOffset({
+        x: Math.max(-maxX, Math.min(maxX, Math.round(calcDragState.origX + dx))),
+        y: Math.max(-8, Math.min(maxY, Math.round(calcDragState.origY + dy))),
+      });
+    };
+    const onGlobalUp = (e: PointerEvent) => {
+      if (calcDragState && e.pointerId === calcDragState.pointerId) {
+        calcDragState = null;
+      }
+    };
+    window.addEventListener('pointermove', onGlobalMove);
+    window.addEventListener('pointerup', onGlobalUp);
+    window.addEventListener('pointercancel', onGlobalUp);
+
     const vv = window.visualViewport;
-    if (!vv) return;
+    if (!vv) {
+      onCleanup(() => {
+        window.removeEventListener('pointermove', onGlobalMove);
+        window.removeEventListener('pointerup', onGlobalUp);
+        window.removeEventListener('pointercancel', onGlobalUp);
+      });
+      return;
+    }
 
     const updateKeyboardOffset = () => {
       const occluded = Math.max(
@@ -79,6 +128,9 @@ export function BottomDock(props: BottomDockProps) {
     vv.addEventListener('resize', updateKeyboardOffset);
     vv.addEventListener('scroll', updateKeyboardOffset);
     onCleanup(() => {
+      window.removeEventListener('pointermove', onGlobalMove);
+      window.removeEventListener('pointerup', onGlobalUp);
+      window.removeEventListener('pointercancel', onGlobalUp);
       vv.removeEventListener('resize', updateKeyboardOffset);
       vv.removeEventListener('scroll', updateKeyboardOffset);
     });
@@ -148,31 +200,62 @@ export function BottomDock(props: BottomDockProps) {
 
   return (
     <>
-      {/* Top-Pinned Equation Solver Modal (Always stays in upper screen above mobile keyboard!) */}
+      {/* Opaque, Draggable Equation Calculator Card (Stays above keyboard, never bleeds canvas text through!) */}
       <Show when={mathModalOpen()}>
         <div
-          class="fixed inset-x-0 top-0 z-40 flex justify-center px-3 pt-14"
+          class="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-3"
           style={{
-            'padding-top': 'max(54px, calc(env(safe-area-inset-top, 10px) + 48px))',
+            'padding-top': 'max(56px, calc(env(safe-area-inset-top, 10px) + 48px))',
           }}
           onPointerDown={() => setMathModalOpen(false)}
         >
           <div
-            class="studio-island pointer-events-auto w-full max-w-sm rounded-2xl p-3"
+            class="studio-modal pointer-events-auto w-full max-w-[360px] rounded-2xl p-3.5"
+            style={{
+              transform: `translate3d(${calcDragOffset().x}px, ${calcDragOffset().y}px, 0)`,
+            }}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            <div class="mb-2 flex items-center justify-between">
-              <span class="text-[12px] font-semibold">
-                Equation Calculator (places solved card on board)
-              </span>
-              <button
-                type="button"
-                class="studio-btn h-6 w-6"
-                onClick={() => setMathModalOpen(false)}
-                aria-label="Close solver"
-              >
-                <X size={14} strokeWidth={1.75} />
-              </button>
+            {/* Single-Line Draggable Header Bar */}
+            <div
+              class="mb-2.5 flex items-center justify-between gap-2 select-none"
+              style={{ cursor: 'grab', 'touch-action': 'none' }}
+              onPointerDown={startCalcDrag}
+            >
+              <div class="flex min-w-0 items-center gap-1.5">
+                <GripHorizontal
+                  size={14}
+                  strokeWidth={1.75}
+                  class="shrink-0"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+                <span class="truncate text-[13px] font-semibold">
+                  Equation Calculator
+                </span>
+              </div>
+
+              <div class="flex shrink-0 items-center gap-1.5">
+                <Show when={mathPreviewAnswer() !== null}>
+                  <span
+                    class="studio-mono rounded-md px-2 py-0.5 text-[11px] font-semibold"
+                    style={{
+                      'background-color': 'var(--bg-control-active)',
+                      color: 'var(--accent-local)',
+                    }}
+                  >
+                    = {mathPreviewAnswer()}
+                  </span>
+                </Show>
+                <button
+                  type="button"
+                  class="studio-btn h-6 w-6"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => setMathModalOpen(false)}
+                  aria-label="Close calculator"
+                >
+                  <X size={14} strokeWidth={1.75} />
+                </button>
+              </div>
             </div>
 
             <form onSubmit={handleInsertCalculatedMath} class="flex flex-col gap-2">
@@ -182,12 +265,12 @@ export function BottomDock(props: BottomDockProps) {
                   type="text"
                   value={mathInput()}
                   onInput={(e) => setMathInput(e.currentTarget.value)}
-                  placeholder="Type or tap: 1+1, 24/3, sqrt(144)"
+                  placeholder="Type or tap: 24/3, sqrt(144)"
                   class="studio-input min-w-0 flex-1 text-[14px]"
                 />
                 <button
                   type="button"
-                  class="studio-btn h-9 w-9"
+                  class="studio-btn h-9 w-9 shrink-0"
                   style={{ border: 'var(--border-hairline)' }}
                   onClick={() => setMathInput((prev) => prev.slice(0, -1))}
                   title="Backspace"
@@ -197,13 +280,13 @@ export function BottomDock(props: BottomDockProps) {
                 </button>
                 <button
                   type="submit"
-                  class="studio-btn h-9 px-3 text-[12px] font-semibold"
+                  class="studio-btn h-9 shrink-0 px-3 text-[12px] font-semibold whitespace-nowrap"
                   style={{
                     'background-color': 'var(--accent-local)',
                     color: '#FFFFFF',
                   }}
                 >
-                  Place {mathPreviewAnswer() !== null ? `= ${mathPreviewAnswer()}` : ''}
+                  Place
                 </button>
               </div>
 
@@ -237,12 +320,13 @@ export function BottomDock(props: BottomDockProps) {
                 </button>
               </div>
 
-              <div class="flex flex-wrap gap-1">
+              {/* Clean 6-Column Operator & Function Grid */}
+              <div class="grid grid-cols-6 gap-1">
                 <For each={quickMathTokens}>
                   {(tok) => (
                     <button
                       type="button"
-                      class="studio-btn studio-mono h-7 px-2 text-[12px]"
+                      class="studio-btn studio-mono h-7 px-1 text-[11px] font-medium whitespace-nowrap"
                       style={{ border: 'var(--border-hairline)' }}
                       onClick={() => setMathInput((prev) => prev + tok)}
                     >
