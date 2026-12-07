@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import {
+  ALargeSmall,
   ArrowUpRight,
   Atom,
   Calculator,
@@ -29,7 +30,7 @@ import type {
   ToolType,
 } from '../types';
 
-export type PenRecognitionMode = 'freehand' | 'auto-shape' | 'smart-math';
+export type PenRecognitionMode = 'freehand' | 'auto-shape' | 'smart-math' | 'smart-text';
 
 interface BottomDockProps {
   activeTool: () => ToolType;
@@ -434,6 +435,16 @@ export function BottomDock(props: BottomDockProps) {
               >
                 <Calculator size={12} strokeWidth={1.75} />
                 <span>Math</span>
+              </button>
+              <button
+                type="button"
+                class="studio-btn h-7 gap-1 px-2 text-[11px]"
+                data-active={props.penMode() === 'smart-text'}
+                onClick={() => props.onSelectPenMode('smart-text')}
+                title="Handwriting to Letters and Words (draw A-Z, a-z, words -> clean editable text)"
+              >
+                <ALargeSmall size={13} strokeWidth={1.75} />
+                <span>Text</span>
               </button>
             </div>
           </Show>

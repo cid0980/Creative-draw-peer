@@ -22,6 +22,7 @@ import { getStampDefinition } from '../utils/stamps';
 import {
   getStrokeBounds,
   recognizeAutoShape,
+  recognizeHandwrittenLetters,
   recognizeHandwrittenMathOrDigits,
 } from '../utils/recognizer';
 import { TextContainerItem } from './TextContainerItem';
@@ -88,67 +89,101 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
   // Track pointer movement timestamp to detect "hold-to-snap" (~320ms pause at stroke end)
   let lastPointerMoveTs = 0;
 
-  // Smart-Math multi-stroke grouping buffer (commits after 1150ms idle pause)
-  let pendingMathStrokes: Array<{ id: string; points: StrokePoint[] }> = [];
-  let mathCommitTimer: number | null = null;
+  // Smart-Math & Smart-Text multi-stroke grouping buffer (commits after idle pause)
+  let pendingRecognitionStrokes: Array<{ id: string; points: StrokePoint[] }> = [];
+  let pendingRecognitionKind: 'smart-math' | 'smart-text' | null = null;
+  let recognitionCommitTimer: number | null = null;
 
-  const clearPendingMathTimer = () => {
-    if (mathCommitTimer !== null) {
-      window.clearTimeout(mathCommitTimer);
-      mathCommitTimer = null;
+  const clearPendingRecognitionTimer = () => {
+    if (recognitionCommitTimer !== null) {
+      window.clearTimeout(recognitionCommitTimer);
+      recognitionCommitTimer = null;
     }
   };
 
-  const flushPendingMathStrokes = () => {
-    clearPendingMathTimer();
-    if (pendingMathStrokes.length === 0) return;
+  const flushPendingRecognitionStrokes = () => {
+    clearPendingRecognitionTimer();
+    if (pendingRecognitionStrokes.length === 0 || !pendingRecognitionKind) return;
 
-    const batchStrokes = [...pendingMathStrokes];
-    pendingMathStrokes = [];
+    const batchStrokes = [...pendingRecognitionStrokes];
+    const kind = pendingRecognitionKind;
+    pendingRecognitionStrokes = [];
+    pendingRecognitionKind = null;
 
     const existingMap = props.workspace.elementsMap();
     const stillPresent = batchStrokes.filter((item) => existingMap[item.id]);
     if (stillPresent.length === 0) return;
 
-    const recognized = recognizeHandwrittenMathOrDigits(
-      stillPresent.map((s) => s.points)
-    );
-    if (!recognized || !recognized.fullText) return;
+    if (kind === 'smart-math') {
+      const recognized = recognizeHandwrittenMathOrDigits(
+        stillPresent.map((s) => s.points)
+      );
+      if (!recognized || !recognized.fullText) return;
 
-    // Replace raw ink strokes with crisp recognized number / solved math expression!
-    props.workspace.deleteElementsBatch(stillPresent.map((s) => s.id));
+      props.workspace.deleteElementsBatch(stillPresent.map((s) => s.id));
+      const textWidth = Math.max(
+        120,
+        Math.min(480, recognized.fullText.length * 14 + 36)
+      );
+      const textEl: TextElement = {
+        id: nanoid(10),
+        type: 'text',
+        x: Math.round(recognized.box.minX),
+        y: Math.round(recognized.box.centerY - 22),
+        width: textWidth,
+        height: 48,
+        text: recognized.fullText,
+        colorKey: recognized.solvedAnswer !== null ? 'cobalt' : props.activeColor(),
+        weight: 'bold',
+        createdAt: Date.now(),
+      };
+      props.workspace.upsertElement(textEl);
+      return;
+    }
 
-    const textWidth = Math.max(
-      120,
-      Math.min(480, recognized.fullText.length * 14 + 36)
-    );
-    const textEl: TextElement = {
-      id: nanoid(10),
-      type: 'text',
-      x: Math.round(recognized.box.minX),
-      y: Math.round(recognized.box.centerY - 22),
-      width: textWidth,
-      height: 48,
-      text: recognized.fullText,
-      colorKey: recognized.solvedAnswer !== null ? 'cobalt' : props.activeColor(),
-      weight: 'bold',
-      createdAt: Date.now(),
-    };
-    props.workspace.upsertElement(textEl);
+    if (kind === 'smart-text') {
+      const recognized = recognizeHandwrittenLetters(
+        stillPresent.map((s) => s.points)
+      );
+      if (!recognized || !recognized.text) return;
+
+      props.workspace.deleteElementsBatch(stillPresent.map((s) => s.id));
+      const textWidth = Math.max(
+        120,
+        Math.min(520, recognized.text.length * 13 + 40)
+      );
+      const textEl: TextElement = {
+        id: nanoid(10),
+        type: 'text',
+        x: Math.round(recognized.box.minX),
+        y: Math.round(recognized.box.centerY - 22),
+        width: textWidth,
+        height: 48,
+        text: recognized.text,
+        colorKey: props.activeColor(),
+        weight: props.activeWeight(),
+        createdAt: Date.now(),
+      };
+      props.workspace.upsertElement(textEl);
+    }
   };
 
-  // Flush pending math strokes immediately if user changes tool or penMode
+  // Flush pending strokes immediately if user changes tool or penMode
   createEffect(() => {
     const t = props.activeTool();
     const pm = props.penMode();
-    if (t !== 'pen' || pm !== 'smart-math') {
-      if (pendingMathStrokes.length > 0) {
-        flushPendingMathStrokes();
+    if (
+      t !== 'pen' ||
+      (pm !== 'smart-math' && pm !== 'smart-text') ||
+      (pendingRecognitionKind && pendingRecognitionKind !== pm)
+    ) {
+      if (pendingRecognitionStrokes.length > 0) {
+        flushPendingRecognitionStrokes();
       }
     }
   });
 
-  onCleanup(() => clearPendingMathTimer());
+  onCleanup(() => clearPendingRecognitionTimer());
 
   const activePointers = new Map<number, { x: number; y: number }>();
   let pinchPrevDist = 0;
@@ -353,15 +388,20 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     }
 
     if (tool === 'pen') {
-      // Keep math strokes grouped if user continues writing within the expression line;
-      // if they start drawing far vertically away, flush the previous expression first!
-      if (props.penMode() === 'smart-math' && pendingMathStrokes.length > 0) {
-        clearPendingMathTimer();
-        const prevBox = getStrokeBounds(pendingMathStrokes.flatMap((s) => s.points));
-        const farVertically = Math.abs(world.y - prevBox.centerY) > Math.max(90, prevBox.height * 1.8);
-        const farLeft = world.x < prevBox.minX - 60;
+      const pm = props.penMode();
+      if (
+        (pm === 'smart-math' || pm === 'smart-text') &&
+        pendingRecognitionStrokes.length > 0
+      ) {
+        clearPendingRecognitionTimer();
+        const prevBox = getStrokeBounds(
+          pendingRecognitionStrokes.flatMap((s) => s.points)
+        );
+        const farVertically =
+          Math.abs(world.y - prevBox.centerY) > Math.max(95, prevBox.height * 1.9);
+        const farLeft = world.x < prevBox.minX - 65;
         if (farVertically || farLeft) {
-          flushPendingMathStrokes();
+          flushPendingRecognitionStrokes();
         }
       }
 
@@ -736,14 +776,17 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       };
       props.workspace.upsertElement(inkEl);
 
-      // 3. If in Smart-Math / Digit Recognition mode, buffer stroke and recognize after 1.15s pause
-      if (currentPenMode === 'smart-math') {
-        // Also snap single closed circle in Smart-Math if it's large and clearly a shape rather than '0'
-        pendingMathStrokes.push({ id: strokeId, points: pts });
-        clearPendingMathTimer();
-        mathCommitTimer = window.setTimeout(() => {
-          flushPendingMathStrokes();
-        }, 1150);
+      // 3. If in Smart-Math or Smart-Text Handwriting mode, buffer stroke and recognize after pause
+      if (currentPenMode === 'smart-math' || currentPenMode === 'smart-text') {
+        pendingRecognitionKind = currentPenMode;
+        pendingRecognitionStrokes.push({ id: strokeId, points: pts });
+        clearPendingRecognitionTimer();
+        recognitionCommitTimer = window.setTimeout(
+          () => {
+            flushPendingRecognitionStrokes();
+          },
+          currentPenMode === 'smart-text' ? 1250 : 1150
+        );
       }
 
       return;
