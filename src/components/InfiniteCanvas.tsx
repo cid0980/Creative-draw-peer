@@ -1385,16 +1385,16 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
                 'z-index': '45',
                 border: preview().solved
                   ? '1px solid rgba(37, 99, 235, 0.45)'
-                  : '1px solid var(--border-hairline)',
+                  : 'var(--border-hairline)',
               }}
               onPointerDown={(e) => e.stopPropagation()}
             >
               {/* Primary Candidate - One-Tap Apply */}
               <button
                 type="button"
-                class="flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold transition-colors"
+                class="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors"
                 style={{
-                  background: 'var(--cobalt-accent)',
+                  background: 'var(--accent-local)',
                   color: '#FFFFFF',
                   'font-family':
                     preview().kind === 'smart-math'
@@ -1413,11 +1413,11 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
                 {(alt) => (
                   <button
                     type="button"
-                    class="rounded-full px-2 py-0.5 text-xs font-medium transition-colors"
+                    class="rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors"
                     style={{
-                      background: 'var(--btn-hover-bg)',
-                      color: 'var(--ink-primary)',
-                      border: '1px solid var(--border-hairline)',
+                      background: 'var(--bg-control-hover)',
+                      color: 'var(--text-primary)',
+                      border: 'var(--border-hairline)',
                       'font-family':
                         preview().kind === 'smart-math'
                           ? "'JetBrains Mono', monospace"
@@ -1435,8 +1435,8 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
               {/* Keep Raw Ink without Converting */}
               <button
                 type="button"
-                class="studio-btn h-5 w-5 rounded-full"
-                style={{ color: 'var(--ink-secondary)' }}
+                class="studio-btn h-6 w-6 rounded-full"
+                style={{ color: 'var(--text-muted)' }}
                 onClick={keepPendingInkWithoutConverting}
                 title="Keep raw ink strokes"
                 aria-label="Keep raw ink strokes"

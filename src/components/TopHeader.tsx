@@ -428,14 +428,14 @@ export function TopHeader(props: TopHeaderProps) {
       {/* Settings, Connectivity Test & Reconnect Control Center */}
       <Show when={settingsOpen()}>
         <div
-          class="fixed inset-0 z-40 flex items-start justify-start overflow-y-auto bg-black/25 p-3 pt-14"
+          class="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/35 px-3 pt-14 pb-24"
           onPointerDown={() => setSettingsOpen(false)}
         >
           <div
-            class="studio-island w-full max-w-sm rounded-2xl p-4"
+            class="studio-island w-full max-w-[380px] rounded-2xl p-4"
             onPointerDown={(e) => e.stopPropagation()}
           >
-            <div class="mb-3 flex items-center justify-between">
+            <div class="mb-3 flex items-center justify-between gap-2">
               <span class="text-[13px] font-semibold">
                 Connection, Room & App Controls
               </span>
@@ -457,25 +457,24 @@ export function TopHeader(props: TopHeaderProps) {
                 border: 'var(--border-hairline)',
               }}
             >
-              <div class="mb-2 flex items-center justify-between">
-                <div class="flex items-center gap-2">
-                  <Radio
-                    size={14}
-                    strokeWidth={1.75}
-                    style={{ color: statusMeta().dotColor }}
-                  />
-                  <span class="text-[12px] font-semibold">
-                    {props.peerCount() > 0
-                      ? `Peer Connected (${props.rttMs() ?? '--'} ms)`
-                      : props.openRelayCount() > 0
-                      ? `Signaling Ready (${props.openRelayCount()} relays open)`
-                      : 'No Signaling Relays Connected'}
-                  </span>
-                </div>
+              <div class="mb-1.5 flex items-center gap-2">
+                <Radio
+                  size={14}
+                  strokeWidth={1.75}
+                  class="shrink-0"
+                  style={{ color: statusMeta().dotColor }}
+                />
+                <span class="text-[12px] font-semibold">
+                  {props.peerCount() > 0
+                    ? `Peer Connected (${props.rttMs() ?? '--'} ms)`
+                    : props.openRelayCount() > 0
+                    ? `Signaling Ready (${props.openRelayCount()} relays open)`
+                    : 'No Signaling Relays Connected'}
+                </span>
               </div>
 
               <div
-                class="mb-2.5 text-[11px]"
+                class="mb-3 text-[11px] leading-relaxed"
                 style={{ color: 'var(--text-muted)' }}
               >
                 {props.peerCount() > 0
@@ -484,14 +483,14 @@ export function TopHeader(props: TopHeaderProps) {
                   ? 'Your device is online and listening on room #' +
                     props.roomId() +
                     '. Waiting for another person to open the same room link.'
-                  : 'Tap Reconnect Rooms or Test Connection to establish relay links.'}
+                  : 'Tap Reconnect Room or Test Connection to establish relay links.'}
               </div>
 
-              {/* Action Buttons: Test Connection + Reconnect Rooms + Reload App */}
-              <div class="flex flex-wrap gap-1.5">
+              {/* Action Buttons: Clean 2-row grid so text NEVER wraps or overflows */}
+              <div class="flex flex-col gap-2">
                 <button
                   type="button"
-                  class="studio-btn h-8 flex-1 gap-1.5 px-2.5 text-[11px] font-semibold"
+                  class="studio-btn min-h-[36px] w-full gap-2 rounded-lg px-3 py-1.5 text-[12px] font-semibold whitespace-nowrap"
                   style={{
                     'background-color': 'var(--accent-local)',
                     color: '#FFFFFF',
@@ -499,44 +498,46 @@ export function TopHeader(props: TopHeaderProps) {
                   disabled={testingConn()}
                   onClick={handleRunTestConnection}
                 >
-                  <Activity size={13} strokeWidth={1.75} />
+                  <Activity size={14} strokeWidth={1.75} class="shrink-0" />
                   <span>
-                    {testingConn() ? 'Testing...' : 'Test Connection'}
+                    {testingConn() ? 'Testing Connection...' : 'Test Connection'}
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  class="studio-btn h-8 gap-1.5 px-2.5 text-[11px] font-semibold"
-                  style={{ border: 'var(--border-hairline)' }}
-                  onClick={handleQuickReconnect}
-                >
-                  <RefreshCw size={13} strokeWidth={1.75} />
-                  <span>Reconnect Room</span>
-                </button>
+                <div class="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    class="studio-btn min-h-[36px] w-full gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap"
+                    style={{ border: 'var(--border-hairline)' }}
+                    onClick={handleQuickReconnect}
+                  >
+                    <RefreshCw size={13} strokeWidth={1.75} class="shrink-0" />
+                    <span>Reconnect Room</span>
+                  </button>
 
-                <button
-                  type="button"
-                  class="studio-btn h-8 gap-1 px-2.5 text-[11px]"
-                  style={{ border: 'var(--border-hairline)' }}
-                  onClick={handleHardReloadApp}
-                  title="Update PWA Service Worker and reload page"
-                >
-                  <RotateCw size={13} strokeWidth={1.75} />
-                  <span>Refresh App</span>
-                </button>
+                  <button
+                    type="button"
+                    class="studio-btn min-h-[36px] w-full gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap"
+                    style={{ border: 'var(--border-hairline)' }}
+                    onClick={handleHardReloadApp}
+                    title="Update PWA Service Worker and reload page"
+                  >
+                    <RotateCw size={13} strokeWidth={1.75} class="shrink-0" />
+                    <span>Refresh App</span>
+                  </button>
+                </div>
               </div>
 
               {/* Detailed Test Connection Diagnostic Report */}
               <Show when={diagResult()}>
                 {(res) => (
                   <div
-                    class="mt-2.5 flex flex-col gap-1.5 border-t pt-2.5 text-[11px]"
+                    class="mt-3 flex flex-col gap-2 border-t pt-2.5 text-[11px]"
                     style={{ 'border-color': 'var(--divider-color)' }}
                   >
-                    <div class="flex items-center justify-between">
-                      <span>Internet Status</span>
-                      <span class="studio-mono flex items-center gap-1 font-semibold">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="shrink-0">Internet Status</span>
+                      <span class="studio-mono flex shrink-0 items-center gap-1 font-semibold whitespace-nowrap">
                         <Show
                           when={res().online}
                           fallback={
@@ -560,9 +561,9 @@ export function TopHeader(props: TopHeaderProps) {
                       </span>
                     </div>
 
-                    <div class="flex items-center justify-between">
-                      <span>WebRTC STUN NAT Traversal</span>
-                      <span class="studio-mono flex items-center gap-1 font-semibold">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="min-w-0 truncate">WebRTC STUN Traversal</span>
+                      <span class="studio-mono flex shrink-0 items-center gap-1 font-semibold whitespace-nowrap">
                         <Show
                           when={res().stunCandidateOk}
                           fallback={
@@ -590,21 +591,23 @@ export function TopHeader(props: TopHeaderProps) {
 
                     <For each={res().relays}>
                       {(r) => (
-                        <div class="flex items-center justify-between">
-                          <span class="capitalize">{r.strategy} Relays</span>
-                          <span class="studio-mono font-medium">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="capitalize shrink-0">{r.strategy} Relays</span>
+                          <span class="studio-mono shrink-0 font-medium whitespace-nowrap">
                             {r.connectedCount} / {r.totalCount} connected
                           </span>
                         </div>
                       )}
                     </For>
 
-                    <div class="flex items-center justify-between">
-                      <span>Peers in Room #{props.roomId()}</span>
-                      <span class="studio-mono font-semibold">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="min-w-0 truncate">
+                        Peers in #{props.roomId()}
+                      </span>
+                      <span class="studio-mono shrink-0 text-right font-semibold whitespace-nowrap">
                         {res().activePeers > 0
                           ? `${res().activePeers} connected (${res().peerRttMs ?? '--'}ms)`
-                          : '0 peers (waiting for friend)'}
+                          : '0 peers (waiting)'}
                       </span>
                     </div>
                   </div>
@@ -630,14 +633,14 @@ export function TopHeader(props: TopHeaderProps) {
                 />
                 <button
                   type="button"
-                  class="studio-btn h-8 gap-1.5 px-2.5 text-[11px] font-semibold"
+                  class="studio-btn min-h-[34px] shrink-0 gap-1.5 px-3 text-[11px] font-semibold whitespace-nowrap"
                   style={{
                     'background-color': 'var(--bg-control-active)',
                     color: 'var(--accent-local)',
                   }}
                   onClick={handleNativeShare}
                 >
-                  <Share2 size={13} strokeWidth={1.75} />
+                  <Share2 size={13} strokeWidth={1.75} class="shrink-0" />
                   <span>Share</span>
                 </button>
               </div>
@@ -661,7 +664,7 @@ export function TopHeader(props: TopHeaderProps) {
                 />
                 <button
                   type="submit"
-                  class="studio-btn h-8 px-3 text-[12px] font-semibold"
+                  class="studio-btn min-h-[34px] shrink-0 px-3.5 text-[12px] font-semibold whitespace-nowrap"
                   style={{
                     'background-color': 'var(--accent-local)',
                     color: '#FFFFFF',
@@ -671,7 +674,8 @@ export function TopHeader(props: TopHeaderProps) {
                 </button>
                 <button
                   type="button"
-                  class="studio-btn h-8 w-8"
+                  class="studio-btn h-[34px] w-[34px] shrink-0"
+                  style={{ border: 'var(--border-hairline)' }}
                   onClick={handleGenerateRandomRoom}
                   title="Generate new random room"
                   aria-label="Generate new random room"
@@ -682,24 +686,24 @@ export function TopHeader(props: TopHeaderProps) {
             </form>
 
             {/* Fullscreen & Install PWA Controls */}
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <div class="flex flex-col gap-2 pt-0.5">
               <button
                 type="button"
-                class="studio-btn h-8 gap-1.5 px-2.5 text-[12px]"
+                class="studio-btn min-h-[36px] w-full gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium whitespace-nowrap"
                 style={{ border: 'var(--border-hairline)' }}
                 onClick={() => {
                   handleToggleFullscreen();
                   setSettingsOpen(false);
                 }}
               >
-                <Maximize2 size={13} strokeWidth={1.75} />
+                <Maximize2 size={13} strokeWidth={1.75} class="shrink-0" />
                 <span>Hide System Bars (Fullscreen)</span>
               </button>
 
               <Show when={props.canInstallPwa()}>
                 <button
                   type="button"
-                  class="studio-btn h-8 gap-1.5 px-3 text-[12px] font-semibold"
+                  class="studio-btn min-h-[36px] w-full gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-semibold whitespace-nowrap"
                   style={{
                     'background-color': 'var(--accent-local)',
                     color: '#FFFFFF',
@@ -709,7 +713,7 @@ export function TopHeader(props: TopHeaderProps) {
                     setSettingsOpen(false);
                   }}
                 >
-                  <Download size={13} strokeWidth={1.75} />
+                  <Download size={13} strokeWidth={1.75} class="shrink-0" />
                   <span>Install App</span>
                 </button>
               </Show>

@@ -411,9 +411,9 @@ export function BottomDock(props: BottomDockProps) {
 
       {/* Contextual Sub-Pill 8px above the dock */}
       <Show when={showContextualSubPill()}>
-        <div class="studio-island pointer-events-auto flex max-w-full items-center gap-1.5 overflow-x-auto no-scrollbar rounded-full px-3 py-1.5">
+        <div class="studio-island pointer-events-auto flex max-w-[calc(100vw-16px)] items-center gap-1 overflow-x-auto no-scrollbar rounded-full px-2.5 py-1 sm:gap-1.5 sm:px-3 sm:py-1.5">
           {/* 4 Ink Swatches */}
-          <div class="flex shrink-0 items-center gap-1" role="radiogroup" aria-label="Ink color">
+          <div class="flex shrink-0 items-center gap-0.5 sm:gap-1" role="radiogroup" aria-label="Ink color">
             <For each={INK_SWATCHES}>
               {(swatch) => {
                 const isSelected = () => props.activeColor() === swatch.key;
@@ -422,20 +422,20 @@ export function BottomDock(props: BottomDockProps) {
                   <button
                     type="button"
                     onClick={() => props.onSelectColor(swatch.key)}
-                    class="relative flex h-6 w-6 items-center justify-center rounded-full cursor-pointer bg-transparent border-0 p-0"
+                    class="relative flex h-5 w-5 sm:h-6 sm:w-6 items-center justify-center rounded-full cursor-pointer bg-transparent border-0 p-0"
                     title={swatch.label}
                     aria-label={swatch.label}
                   >
                     <span
                       style={{
-                        width: '15px',
-                        height: '15px',
+                        width: '14px',
+                        height: '14px',
                         'border-radius': '9999px',
                         'background-color': fill(),
                         outline: isSelected()
                           ? '2px solid var(--accent-local)'
                           : '1px solid rgba(128,128,128,0.28)',
-                        'outline-offset': '2px',
+                        'outline-offset': '1.5px',
                         display: 'block',
                       }}
                     />
@@ -451,14 +451,14 @@ export function BottomDock(props: BottomDockProps) {
           <div class="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
-              class="studio-btn h-7 px-2"
+              class="studio-btn h-6 px-1.5 sm:h-7 sm:px-2"
               data-active={props.activeWeight() === 'fine'}
               onClick={() => props.onSelectWeight('fine')}
               title="Fine stroke"
             >
               <span
                 style={{
-                  width: '13px',
+                  width: '12px',
                   height: '2px',
                   'border-radius': '9999px',
                   'background-color': 'currentColor',
@@ -468,14 +468,14 @@ export function BottomDock(props: BottomDockProps) {
             </button>
             <button
               type="button"
-              class="studio-btn h-7 px-2"
+              class="studio-btn h-6 px-1.5 sm:h-7 sm:px-2"
               data-active={props.activeWeight() === 'bold'}
               onClick={() => props.onSelectWeight('bold')}
               title="Bold stroke"
             >
               <span
                 style={{
-                  width: '13px',
+                  width: '12px',
                   height: '4.5px',
                   'border-radius': '9999px',
                   'background-color': 'currentColor',
@@ -491,7 +491,7 @@ export function BottomDock(props: BottomDockProps) {
             <div class="flex shrink-0 items-center gap-0.5">
               <button
                 type="button"
-                class="studio-btn h-7 px-2 text-[11px]"
+                class="studio-btn h-6 px-1.5 sm:h-7 sm:px-2 text-[11px] whitespace-nowrap"
                 data-active={props.penMode() === 'freehand'}
                 onClick={() => props.onSelectPenMode('freehand')}
                 title="Pure Freehand Ink (pause at stroke end to snap shapes)"
@@ -500,32 +500,32 @@ export function BottomDock(props: BottomDockProps) {
               </button>
               <button
                 type="button"
-                class="studio-btn h-7 gap-1 px-2 text-[11px]"
+                class="studio-btn h-6 gap-1 px-1.5 sm:h-7 sm:px-2 text-[11px] whitespace-nowrap"
                 data-active={props.penMode() === 'auto-shape'}
                 onClick={() => props.onSelectPenMode('auto-shape')}
                 title="Auto-Shape: circles, boxes, triangles snap cleanly"
               >
-                <Sparkles size={12} strokeWidth={1.75} />
+                <Sparkles size={11} strokeWidth={1.75} class="shrink-0" />
                 <span>Shape</span>
               </button>
               <button
                 type="button"
-                class="studio-btn h-7 gap-1 px-2 text-[11px]"
+                class="studio-btn h-6 gap-1 px-1.5 sm:h-7 sm:px-2 text-[11px] whitespace-nowrap"
                 data-active={props.penMode() === 'smart-math'}
                 onClick={() => props.onSelectPenMode('smart-math')}
                 title="Handwriting to Digits and Live Math Solver (draw 1 -> 1, or 1+1= -> 2)"
               >
-                <Calculator size={12} strokeWidth={1.75} />
+                <Calculator size={11} strokeWidth={1.75} class="shrink-0" />
                 <span>Math</span>
               </button>
               <button
                 type="button"
-                class="studio-btn h-7 gap-1 px-2 text-[11px]"
+                class="studio-btn h-6 gap-1 px-1.5 sm:h-7 sm:px-2 text-[11px] whitespace-nowrap"
                 data-active={props.penMode() === 'smart-text'}
                 onClick={() => props.onSelectPenMode('smart-text')}
                 title="Handwriting to Letters and Words (draw A-Z, a-z, words -> clean editable text)"
               >
-                <ALargeSmall size={13} strokeWidth={1.75} />
+                <ALargeSmall size={12} strokeWidth={1.75} class="shrink-0" />
                 <span>Text</span>
               </button>
             </div>
@@ -550,14 +550,13 @@ export function BottomDock(props: BottomDockProps) {
         </div>
       </Show>
 
-      {/* Main Thumb-Friendly Toolbelt (Minimum 44px x 44px touch targets) */}
-      <div class="studio-island pointer-events-auto flex max-w-full items-center gap-0.5 sm:gap-1 overflow-x-auto no-scrollbar rounded-2xl p-1.5">
+      {/* Main Thumb-Friendly Toolbelt (Responsive 40px–44px touch targets so all 8 tools fit cleanly on 360px portrait phones) */}
+      <div class="studio-island pointer-events-auto flex max-w-[calc(100vw-16px)] items-center gap-0.5 sm:gap-1 overflow-x-auto no-scrollbar rounded-2xl p-1 sm:p-1.5">
         <For each={tools}>
           {(tool) => (
             <button
               type="button"
-              class="studio-btn"
-              style={{ 'min-width': '44px', 'min-height': '44px' }}
+              class="studio-btn h-10 w-10 sm:h-11 sm:w-11"
               data-active={props.activeTool() === tool.id}
               onClick={() => {
                 if (tool.id === 'shape') {
@@ -582,8 +581,7 @@ export function BottomDock(props: BottomDockProps) {
 
         <button
           type="button"
-          class="studio-btn"
-          style={{ 'min-width': '44px', 'min-height': '44px' }}
+          class="studio-btn h-10 w-10 sm:h-11 sm:w-11"
           data-active={mathModalOpen()}
           onClick={() => setMathModalOpen((v) => !v)}
           title="Quick Equation Calculator"
@@ -596,8 +594,7 @@ export function BottomDock(props: BottomDockProps) {
 
         <button
           type="button"
-          class="studio-btn"
-          style={{ 'min-width': '44px', 'min-height': '44px' }}
+          class="studio-btn h-10 w-10 sm:h-11 sm:w-11"
           disabled={!props.canUndo()}
           onClick={props.onUndo}
           title="Undo (Ctrl+Z)"
