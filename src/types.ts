@@ -6,7 +6,54 @@ export type ToolType =
   | 'text'
   | 'eraser';
 
-export type ShapeVariant = 'rectangle' | 'diamond' | 'pill';
+export type ShapeVariant =
+  // Standard Geometry & Flowchart
+  | 'rectangle'
+  | 'pill'
+  | 'circle'
+  | 'ellipse'
+  | 'triangle'
+  | 'right-triangle'
+  | 'diamond'
+  | 'parallelogram'
+  | 'hexagon'
+  | 'cylinder'
+  | 'cloud'
+  | 'callout'
+  // Mathematics Stamps
+  | 'math-axes'
+  | 'math-numberline'
+  | 'math-angle'
+  | 'math-cube'
+  | 'math-cone'
+  | 'math-venn'
+  | 'math-integral'
+  | 'math-matrix'
+  // Physics Stamps
+  | 'phys-resistor'
+  | 'phys-capacitor'
+  | 'phys-battery'
+  | 'phys-inductor'
+  | 'phys-switch'
+  | 'phys-bulb'
+  | 'phys-ground'
+  | 'phys-pulley'
+  | 'phys-incline'
+  | 'phys-spring'
+  | 'phys-lens-convex'
+  | 'phys-lens-concave'
+  | 'phys-wave'
+  // Chemistry Stamps
+  | 'chem-benzene'
+  | 'chem-cyclohexane'
+  | 'chem-beaker'
+  | 'chem-flask'
+  | 'chem-testtube'
+  | 'chem-reversible'
+  | 'chem-bohr'
+  | 'chem-element';
+
+export type StampCategory = 'shapes' | 'math' | 'physics' | 'chemistry';
 
 export type InkColorKey = 'ink' | 'cobalt' | 'terracotta' | 'forest';
 
@@ -67,7 +114,7 @@ export type AnchorSide = 'top' | 'right' | 'bottom' | 'left';
 export interface ConnectorAnchor {
   elementId: string;
   side: AnchorSide;
-  ratio: number; // 0..1 along that edge
+  ratio: number;
 }
 
 export interface ConnectorElement {

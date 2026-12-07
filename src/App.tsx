@@ -1,12 +1,22 @@
 import { createSignal, onCleanup, onMount } from 'solid-js';
+import { nanoid } from 'nanoid';
 import { createWorkspace } from './store/workspace';
-import { getInitialTheme, persistTheme, resolvePersistentRoomId } from './utils/room';
-import { TopLeftIsland } from './components/TopLeftIsland';
-import { TopRightIsland } from './components/TopRightIsland';
-import { BottomDock } from './components/BottomDock';
+import {
+  getInitialTheme,
+  persistTheme,
+  resolvePersistentRoomId,
+  savePersistentRoomId,
+} from './utils/room';
+import { TopHeader } from './components/TopHeader';
+import { BottomDock, type PenRecognitionMode } from './components/BottomDock';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
 import { PeerRadarOverlay } from './components/PeerRadarOverlay';
-import type { InkColorKey, ShapeVariant, StrokeWeight, ToolType } from './types';
+import type { InkColorKey, ShapeVariant, StrokeWeight, TextElement, ToolType } from './types';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
 
 export default function App() {
   const initialTheme = getInitialTheme();
@@ -17,9 +27,15 @@ export default function App() {
   const [activeColor, setActiveColor] = createSignal<InkColorKey>('ink');
   const [activeWeight, setActiveWeight] = createSignal<StrokeWeight>('fine');
   const [shapeVariant, setShapeVariant] = createSignal<ShapeVariant>('rectangle');
+  const [penMode, setPenMode] = createSignal<PenRecognitionMode>('auto-shape');
 
   const [roomId, setRoomId] = createSignal<string>(resolvePersistentRoomId());
   const [workspace, setWorkspace] = createSignal(createWorkspace(roomId()));
+
+  // PWA beforeinstallprompt capture & smart banner state
+  const [deferredInstallPrompt, setDeferredInstallPrompt] =
+    createSignal<BeforeInstallPromptEvent | null>(null);
+  const [installBannerDismissed, setInstallBannerDismissed] = createSignal(false);
 
   const toggleTheme = () => {
     const next = theme() === 'light' ? 'dark' : 'light';
@@ -27,7 +43,49 @@ export default function App() {
     persistTheme(next);
   };
 
-  // Support switching room live if user manually pastes a new #roomId hash in URL bar
+  const switchRoom = (nextRoomId: string) => {
+    if (!nextRoomId || nextRoomId === roomId()) return;
+    savePersistentRoomId(nextRoomId);
+    workspace().dispose();
+    setRoomId(nextRoomId);
+    setWorkspace(createWorkspace(nextRoomId));
+  };
+
+  const handleInstallPwa = async () => {
+    const promptEvt = deferredInstallPrompt();
+    if (!promptEvt) return;
+    try {
+      await promptEvt.prompt();
+      const choice = await promptEvt.userChoice;
+      if (choice.outcome === 'accepted') {
+        setDeferredInstallPrompt(null);
+      }
+    } catch {
+      // Ignore user cancellation
+    }
+  };
+
+  const handleInsertEquation = (fullText: string) => {
+    const ws = workspace();
+    const cam = ws.camera;
+    const centerWX = (window.innerWidth / 2 - cam.x) / cam.zoom;
+    const centerWY = (window.innerHeight / 2 - cam.y) / cam.zoom;
+    const width = Math.max(140, Math.min(460, fullText.length * 13 + 36));
+    const el: TextElement = {
+      id: nanoid(10),
+      type: 'text',
+      x: Math.round(centerWX - width / 2),
+      y: Math.round(centerWY - 24),
+      width,
+      height: 48,
+      text: fullText,
+      colorKey: 'cobalt',
+      weight: 'bold',
+      createdAt: Date.now(),
+    };
+    ws.upsertElement(el);
+  };
+
   onMount(() => {
     const onHashChange = () => {
       const nextRoom = resolvePersistentRoomId();
@@ -37,9 +95,24 @@ export default function App() {
         setWorkspace(createWorkspace(nextRoom));
       }
     };
+
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+
+    const onAppInstalled = () => {
+      setDeferredInstallPrompt(null);
+    };
+
     window.addEventListener('hashchange', onHashChange);
+    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+    window.addEventListener('appinstalled', onAppInstalled);
+
     onCleanup(() => {
       window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', onAppInstalled);
       workspace().dispose();
     });
   });
@@ -60,8 +133,8 @@ export default function App() {
   };
 
   return (
-    <main class="relative h-screen w-screen overflow-hidden select-none">
-      {/* 100vw x 100vh Active Drawable Infinite Canvas */}
+    <main class="relative w-screen overflow-hidden select-none" style={{ height: '100dvh' }}>
+      {/* Active Drawable Infinite Canvas */}
       <InfiniteCanvas
         workspace={workspace()}
         activeTool={activeTool}
@@ -69,6 +142,7 @@ export default function App() {
         activeColor={activeColor}
         activeWeight={activeWeight}
         shapeVariant={shapeVariant}
+        penMode={penMode}
         isDark={() => theme() === 'dark'}
       />
 
@@ -82,16 +156,13 @@ export default function App() {
         onSnapToPeer={() => workspace().snapBackToPeer()}
       />
 
-      {/* Top-Left Island: Connection Health & Persistent Room Link */}
-      <TopLeftIsland
-        roomId={roomId()}
+      {/* Non-Overlapping Responsive Top Spatial Header + Settings Popover */}
+      <TopHeader
+        roomId={roomId}
+        onChangeRoomId={switchRoom}
         networkHealth={() => workspace().networkHealth()}
         rttMs={() => workspace().rttMs()}
         peerCount={() => workspace().peerCount()}
-      />
-
-      {/* Top-Right Island: Multi-Page Notebook Controls & Theme Toggle */}
-      <TopRightIsland
         pageIndex={() => workspace().activePageIndex()}
         totalPages={() => workspace().pages().length}
         zoom={() => workspace().camera.zoom}
@@ -105,9 +176,11 @@ export default function App() {
         onResetZoom={handleResetZoom}
         theme={theme}
         onToggleTheme={toggleTheme}
+        canInstallPwa={() => deferredInstallPrompt() !== null}
+        onInstallPwa={handleInstallPwa}
       />
 
-      {/* Bottom-Center Dock: Thumb-Friendly Toolbelt + Contextual Sub-Pill + Snap-Back */}
+      {/* Bottom-Center Dock: Toolbelt + Smart Ink Modes + Teaching Stamp Library + Solver */}
       <BottomDock
         activeTool={activeTool}
         onSelectTool={setActiveTool}
@@ -117,6 +190,9 @@ export default function App() {
         onSelectWeight={setActiveWeight}
         shapeVariant={shapeVariant}
         onSelectShapeVariant={setShapeVariant}
+        penMode={penMode}
+        onSelectPenMode={setPenMode}
+        onInsertEquation={handleInsertEquation}
         canUndo={() => workspace().canUndo()}
         onUndo={() => workspace().undo()}
         isDark={() => theme() === 'dark'}
@@ -126,6 +202,11 @@ export default function App() {
           workspace().peerCamera() !== null
         }
         onSnapBack={() => workspace().snapBackToPeer()}
+        showInstallBanner={() =>
+          deferredInstallPrompt() !== null && !installBannerDismissed()
+        }
+        onInstallPwa={handleInstallPwa}
+        onDismissInstallBanner={() => setInstallBannerDismissed(true)}
       />
     </main>
   );

@@ -1,11 +1,12 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
   --bg-canvas: #FAF9F6;
   --dot-grid: #DFDDD6;
-  --bg-island: rgba(255, 255, 255, 0.92);
+  --bg-island: rgba(255, 255, 255, 0.94);
   --bg-control-hover: rgba(24, 24, 27, 0.05);
-  --bg-control-active: rgba(37, 99, 235, 0.10);
+  --bg-control-active: rgba(37, 99, 235, 0.12);
   --border-hairline: 1px solid rgba(24, 24, 27, 0.10);
   --divider-color: rgba(24, 24, 27, 0.10);
   --text-primary: #18181B;
@@ -18,18 +19,19 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-canvas: #131316;
   --dot-grid: #26262C;
-  --bg-island: rgba(28, 28, 33, 0.92);
+  --bg-island: rgba(28, 28, 33, 0.94);
   --bg-control-hover: rgba(255, 255, 255, 0.06);
-  --bg-control-active: rgba(59, 130, 246, 0.16);
+  --bg-control-active: rgba(59, 130, 246, 0.18);
   --border-hairline: 1px solid rgba(255, 255, 255, 0.10);
   --divider-color: rgba(255, 255, 255, 0.10);
   --text-primary: #F4F4F5;
   --text-muted: #A1A1AA;
   --accent-local: #3B82F6;
   --accent-peer: #F97316;
-  --shadow-island: 0 2px 10px rgba(9, 9, 11, 0.28);
+  --shadow-island: 0 2px 10px rgba(9, 9, 11, 0.30);
 }
 
 *,
@@ -45,7 +47,7 @@ body,
   margin: 0;
   padding: 0;
   width: 100vw;
-  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   touch-action: none;
   user-select: none;
@@ -63,8 +65,8 @@ body,
   background-color: var(--bg-island);
   border: var(--border-hairline);
   box-shadow: var(--shadow-island);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
 .studio-mono {
@@ -90,6 +92,7 @@ body,
   background: transparent;
   border: none;
   outline: none;
+  flex-shrink: 0;
 }
 
 .studio-btn:hover {
@@ -97,7 +100,7 @@ body,
 }
 
 .studio-btn:active {
-  transform: scale(0.97);
+  transform: scale(0.96);
 }
 
 .studio-btn[data-active="true"] {
@@ -108,6 +111,24 @@ body,
 .studio-btn:disabled {
   opacity: 0.36;
   pointer-events: none;
+}
+
+.studio-input {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  border: var(--border-hairline);
+  border-radius: 8px;
+  padding: 6px 10px;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  touch-action: manipulation;
+}
+
+.studio-input:focus {
+  border-color: var(--accent-local);
 }
 
 .canvas-textarea {
@@ -127,6 +148,15 @@ body,
   user-select: text;
   -webkit-user-select: text;
   touch-action: manipulation;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 @keyframes pulse-rose {

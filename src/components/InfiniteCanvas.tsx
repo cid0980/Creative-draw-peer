@@ -1,4 +1,12 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onMount,
+  Show,
+} from 'solid-js';
 import { nanoid } from 'nanoid';
 import { Trash2 } from 'lucide-solid';
 import {
@@ -10,8 +18,15 @@ import {
   resolveInkColor,
   resolveStrokeWidth,
 } from '../utils/geometry';
+import { getStampDefinition } from '../utils/stamps';
+import {
+  getStrokeBounds,
+  recognizeAutoShape,
+  recognizeHandwrittenMathOrDigits,
+} from '../utils/recognizer';
 import { TextContainerItem } from './TextContainerItem';
 import { ShapeContainerItem } from './ShapeContainerItem';
+import type { PenRecognitionMode } from './BottomDock';
 import type { WorkspaceController } from '../store/workspace';
 import type {
   ConnectorAnchor,
@@ -33,6 +48,7 @@ interface InfiniteCanvasProps {
   activeColor: () => InkColorKey;
   activeWeight: () => StrokeWeight;
   shapeVariant: () => ShapeVariant;
+  penMode: () => PenRecognitionMode;
   isDark: () => boolean;
 }
 
@@ -60,7 +76,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
   const [editingId, setEditingId] = createSignal<string | null>(null);
 
-  // Active ephemeral drawing states
   const [activePoints, setActivePoints] = createSignal<StrokePoint[]>([]);
   const [draftShape, setDraftShape] = createSignal<DraftShape | null>(null);
   const [draftConnector, setDraftConnector] = createSignal<DraftConnector | null>(null);
@@ -68,15 +83,77 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     null
   );
 
-  // Spacebar pan override on desktop
   const [spacePressed, setSpacePressed] = createSignal(false);
 
-  // Multi-touch pointer tracking for 2-finger pinch-zoom/pan simultaneously with 1-finger tool
+  // Track pointer movement timestamp to detect "hold-to-snap" (~320ms pause at stroke end)
+  let lastPointerMoveTs = 0;
+
+  // Smart-Math multi-stroke grouping buffer (commits after 1150ms idle pause)
+  let pendingMathStrokes: Array<{ id: string; points: StrokePoint[] }> = [];
+  let mathCommitTimer: number | null = null;
+
+  const clearPendingMathTimer = () => {
+    if (mathCommitTimer !== null) {
+      window.clearTimeout(mathCommitTimer);
+      mathCommitTimer = null;
+    }
+  };
+
+  const flushPendingMathStrokes = () => {
+    clearPendingMathTimer();
+    if (pendingMathStrokes.length === 0) return;
+
+    const batchStrokes = [...pendingMathStrokes];
+    pendingMathStrokes = [];
+
+    const existingMap = props.workspace.elementsMap();
+    const stillPresent = batchStrokes.filter((item) => existingMap[item.id]);
+    if (stillPresent.length === 0) return;
+
+    const recognized = recognizeHandwrittenMathOrDigits(
+      stillPresent.map((s) => s.points)
+    );
+    if (!recognized || !recognized.fullText) return;
+
+    // Replace raw ink strokes with crisp recognized number / solved math expression!
+    props.workspace.deleteElementsBatch(stillPresent.map((s) => s.id));
+
+    const textWidth = Math.max(
+      120,
+      Math.min(480, recognized.fullText.length * 14 + 36)
+    );
+    const textEl: TextElement = {
+      id: nanoid(10),
+      type: 'text',
+      x: Math.round(recognized.box.minX),
+      y: Math.round(recognized.box.centerY - 22),
+      width: textWidth,
+      height: 48,
+      text: recognized.fullText,
+      colorKey: recognized.solvedAnswer !== null ? 'cobalt' : props.activeColor(),
+      weight: 'bold',
+      createdAt: Date.now(),
+    };
+    props.workspace.upsertElement(textEl);
+  };
+
+  // Flush pending math strokes immediately if user changes tool or penMode
+  createEffect(() => {
+    const t = props.activeTool();
+    const pm = props.penMode();
+    if (t !== 'pen' || pm !== 'smart-math') {
+      if (pendingMathStrokes.length > 0) {
+        flushPendingMathStrokes();
+      }
+    }
+  });
+
+  onCleanup(() => clearPendingMathTimer());
+
   const activePointers = new Map<number, { x: number; y: number }>();
   let pinchPrevDist = 0;
   let pinchPrevCenter: { x: number; y: number } | null = null;
 
-  // Interaction mode for primary pointer
   type InteractionMode =
     | { kind: 'none' }
     | { kind: 'pan'; startClientX: number; startClientY: number; camX: number; camY: number }
@@ -119,7 +196,26 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     };
   };
 
-  // Filtered element lists for clean layered rendering
+  // Stable ID-array memos so `<For each={shapeIds()}>` and `<For each={textIds()}>`
+  // NEVER unmount or recreate `<textarea>` DOM nodes when their x/y/text fields update!
+  const shapeIds = createMemo<string[]>((prev = []) => {
+    const map = props.workspace.elementsMap();
+    const next = props.workspace.elementIds().filter((id) => map[id]?.type === 'shape');
+    if (prev.length === next.length && prev.every((v, i) => v === next[i])) {
+      return prev;
+    }
+    return next;
+  });
+
+  const textIds = createMemo<string[]>((prev = []) => {
+    const map = props.workspace.elementsMap();
+    const next = props.workspace.elementIds().filter((id) => map[id]?.type === 'text');
+    if (prev.length === next.length && prev.every((v, i) => v === next[i])) {
+      return prev;
+    }
+    return next;
+  });
+
   const inkElements = createMemo(() =>
     props.workspace.elementsList().filter((e): e is InkElement => e.type === 'ink')
   );
@@ -128,21 +224,18 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       .elementsList()
       .filter((e): e is ConnectorElement => e.type === 'connector')
   );
-  const shapeElements = createMemo(() =>
-    props.workspace.elementsList().filter((e): e is ShapeElement => e.type === 'shape')
-  );
-  const textElements = createMemo(() =>
-    props.workspace.elementsList().filter((e): e is TextElement => e.type === 'text')
-  );
 
-  // Mobile Keyboard Protection (Section 6):
-  // "Focusing a text box on screens narrower than 768px automatically pans the camera upward
-  // so the active text box remains centered in the upper 45% of the screen above the on-screen keyboard."
-  const handleFocusMobileProtect = (el: { x: number; y: number; width: number; height: number }) => {
+  // Mobile Keyboard Protection (< 768px)
+  const handleFocusMobileProtect = (el: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => {
     if (window.innerWidth >= 768) return;
     const cam = props.workspace.camera;
     const targetScreenX = window.innerWidth * 0.5;
-    const targetScreenY = window.innerHeight * 0.28; // Safely centered within upper 45% of screen
+    const targetScreenY = window.innerHeight * 0.28;
     const centerWX = el.x + el.width / 2;
     const centerWY = el.y + el.height / 2;
     props.workspace.setCameraImmediate(
@@ -222,7 +315,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
   const handlePointerDown = (e: PointerEvent) => {
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    // Two-finger pinch-zoom & pan gesture takes priority immediately
     if (activePointers.size === 2) {
       cancelActiveDrafts();
       const pts = Array.from(activePointers.values());
@@ -236,7 +328,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
 
     if (activePointers.size > 2) return;
 
-    // Middle mouse button or Spacebar + drag -> Pan
     if (e.button === 1 || (e.button === 0 && spacePressed())) {
       e.preventDefault();
       mode = {
@@ -255,7 +346,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     const world = screenToWorld(e.clientX, e.clientY);
     const tool = props.activeTool();
 
-    // Blur active text editing when clicking empty canvas
     if (editingId()) {
       const activeEl = document.activeElement as HTMLElement | null;
       activeEl?.blur();
@@ -263,7 +353,20 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     }
 
     if (tool === 'pen') {
+      // Keep math strokes grouped if user continues writing within the expression line;
+      // if they start drawing far vertically away, flush the previous expression first!
+      if (props.penMode() === 'smart-math' && pendingMathStrokes.length > 0) {
+        clearPendingMathTimer();
+        const prevBox = getStrokeBounds(pendingMathStrokes.flatMap((s) => s.points));
+        const farVertically = Math.abs(world.y - prevBox.centerY) > Math.max(90, prevBox.height * 1.8);
+        const farLeft = world.x < prevBox.minX - 60;
+        if (farVertically || farLeft) {
+          flushPendingMathStrokes();
+        }
+      }
+
       setSelectedId(null);
+      lastPointerMoveTs = Date.now();
       const firstPt: StrokePoint = {
         x: world.x,
         y: world.y,
@@ -304,7 +407,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
 
     if (tool === 'connector') {
       setSelectedId(null);
-      // 16px screen-space edge snap radius converted to world coordinates
       const snapRadiusWorld = 16 / props.workspace.camera.zoom;
       const snap = findNearestEdgeAnchor(
         world.x,
@@ -370,7 +472,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     }
 
     if (tool === 'select') {
-      // Check if user clicked on an ink stroke or connector to select it, else pan infinite canvas!
       const tolerance = 8 / props.workspace.camera.zoom;
       const list = props.workspace.elementsList();
       const map = props.workspace.elementsMap();
@@ -408,7 +509,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
-    // Two-finger pinch-zoom + pan
     if (activePointers.size === 2 && pinchPrevCenter) {
       const pts = Array.from(activePointers.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -421,7 +521,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       const scaleFactor = pinchPrevDist > 10 ? dist / pinchPrevDist : 1;
       const nextZoom = Math.max(0.2, Math.min(4.0, cam.zoom * scaleFactor));
 
-      // Anchor zoom around pinch midpoint + pan by center delta
       const worldMidX = (pinchPrevCenter.x - cam.x) / cam.zoom;
       const worldMidY = (pinchPrevCenter.y - cam.y) / cam.zoom;
 
@@ -441,7 +540,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     const world = screenToWorld(e.clientX, e.clientY);
     props.workspace.broadcastCursor(world.x, world.y, true);
 
-    // Show subtle 16px edge snap preview indicator when Connector tool is active
     if (props.activeTool() === 'connector') {
       const snapRadiusWorld = 16 / props.workspace.camera.zoom;
       const excludeId =
@@ -473,12 +571,18 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     }
 
     if (mode.kind === 'ink' && e.pointerId === mode.pointerId) {
+      const prevList = activePoints();
+      const prevPt = prevList[prevList.length - 1];
+      if (!prevPt || Math.hypot(world.x - prevPt.x, world.y - prevPt.y) > 1.5) {
+        lastPointerMoveTs = Date.now();
+      }
+
       const pt: StrokePoint = {
         x: world.x,
         y: world.y,
         pressure: e.pressure && e.pressure > 0 ? e.pressure : 0.5,
       };
-      const updated = [...activePoints(), pt];
+      const updated = [...prevList, pt];
       setActivePoints(updated);
       props.workspace.broadcastStrokePreview({
         pageId: props.workspace.activePageId(),
@@ -546,7 +650,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       const dx = world.x - mode.startWX;
       const dy = world.y - mode.startWY;
       props.workspace.updateElementFields(mode.elementId, {
-        width: Math.max(96, Math.round(mode.origW + dx)),
+        width: Math.max(64, Math.round(mode.origW + dx)),
         height: Math.max(44, Math.round(mode.origH + dy)),
       });
     }
@@ -561,17 +665,9 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
 
     if (mode.kind === 'ink' && e.pointerId === mode.pointerId) {
       const pts = activePoints();
-      if (pts.length > 0) {
-        const inkEl: InkElement = {
-          id: nanoid(10),
-          type: 'ink',
-          points: pts,
-          colorKey: props.activeColor(),
-          weight: props.activeWeight(),
-          createdAt: Date.now(),
-        };
-        props.workspace.upsertElement(inkEl);
-      }
+      const heldAtEnd = Date.now() - lastPointerMoveTs >= 320;
+      const currentPenMode = props.penMode();
+
       setActivePoints([]);
       props.workspace.broadcastStrokePreview({
         pageId: props.workspace.activePageId(),
@@ -581,6 +677,75 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
         active: false,
       });
       mode = { kind: 'none' };
+
+      if (pts.length === 0) return;
+
+      // 1. Check Auto-Shape Recognition (active when penMode === 'auto-shape' OR user pauses 320ms at end of stroke!)
+      if (currentPenMode === 'auto-shape' || (currentPenMode === 'freehand' && heldAtEnd)) {
+        const recognized = recognizeAutoShape(
+          pts,
+          currentPenMode === 'auto-shape' ? true : heldAtEnd
+        );
+        if (recognized) {
+          if (recognized.kind === 'shape') {
+            const shapeEl: ShapeElement = {
+              id: nanoid(10),
+              type: 'shape',
+              variant: recognized.variant,
+              x: recognized.x,
+              y: recognized.y,
+              width: recognized.width,
+              height: recognized.height,
+              label: '',
+              colorKey: props.activeColor(),
+              weight: props.activeWeight(),
+              createdAt: Date.now(),
+            };
+            props.workspace.upsertElement(shapeEl);
+            return;
+          }
+          if (recognized.kind === 'line') {
+            const connEl: ConnectorElement = {
+              id: nanoid(10),
+              type: 'connector',
+              startX: Math.round(recognized.x1),
+              startY: Math.round(recognized.y1),
+              endX: Math.round(recognized.x2),
+              endY: Math.round(recognized.y2),
+              startAnchor: null,
+              endAnchor: null,
+              colorKey: props.activeColor(),
+              weight: props.activeWeight(),
+              createdAt: Date.now(),
+            };
+            props.workspace.upsertElement(connEl);
+            return;
+          }
+        }
+      }
+
+      // 2. Commit normal stroke
+      const strokeId = nanoid(10);
+      const inkEl: InkElement = {
+        id: strokeId,
+        type: 'ink',
+        points: pts,
+        colorKey: props.activeColor(),
+        weight: props.activeWeight(),
+        createdAt: Date.now(),
+      };
+      props.workspace.upsertElement(inkEl);
+
+      // 3. If in Smart-Math / Digit Recognition mode, buffer stroke and recognize after 1.15s pause
+      if (currentPenMode === 'smart-math') {
+        // Also snap single closed circle in Smart-Math if it's large and clearly a shape rather than '0'
+        pendingMathStrokes.push({ id: strokeId, points: pts });
+        clearPendingMathTimer();
+        mathCommitTimer = window.setTimeout(() => {
+          flushPendingMathStrokes();
+        }, 1150);
+      }
+
       return;
     }
 
@@ -588,10 +753,16 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       const draft = draftShape();
       setDraftShape(null);
       if (draft) {
-        const finalW = draft.width < 24 ? 156 : Math.round(draft.width);
-        const finalH = draft.height < 24 ? 76 : Math.round(draft.height);
-        const finalX = draft.width < 24 ? Math.round(draft.startX - finalW / 2) : Math.round(draft.x);
-        const finalY = draft.height < 24 ? Math.round(draft.startY - finalH / 2) : Math.round(draft.y);
+        const def = getStampDefinition(props.shapeVariant());
+        const isTap = draft.width < 20 && draft.height < 20;
+        const finalW = isTap ? def.defaultWidth : Math.max(48, Math.round(draft.width));
+        const finalH = isTap ? def.defaultHeight : Math.max(44, Math.round(draft.height));
+        const finalX = isTap
+          ? Math.round(draft.startX - finalW / 2)
+          : Math.round(draft.x);
+        const finalY = isTap
+          ? Math.round(draft.startY - finalH / 2)
+          : Math.round(draft.y);
 
         const shapeId = nanoid(10);
         const shapeEl: ShapeElement = {
@@ -602,7 +773,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
           y: finalY,
           width: finalW,
           height: finalH,
-          label: '',
+          label: def.defaultLabel,
           colorKey: props.activeColor(),
           weight: props.activeWeight(),
           createdAt: Date.now(),
@@ -648,13 +819,11 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     }
   };
 
-  // Trackpad pan & Ctrl/Wheel zoom
   const handleWheel = (e: WheelEvent) => {
     e.preventDefault();
     const cam = props.workspace.camera;
 
     if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) >= 40) {
-      // Smooth zoom anchored at cursor
       const factor = Math.exp(-e.deltaY * 0.0022);
       const nextZoom = Math.max(0.2, Math.min(4.0, cam.zoom * factor));
       const wx = (e.clientX - cam.x) / cam.zoom;
@@ -668,7 +837,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
         true
       );
     } else {
-      // Two-finger trackpad pan
       props.workspace.setCameraImmediate(
         {
           x: cam.x - e.deltaX,
@@ -750,7 +918,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     });
   });
 
-  // Seamless radial-gradient dot grid transformed with the camera
   const gridStyle = () => {
     const cam = props.workspace.camera;
     const spacing = 24 * cam.zoom;
@@ -779,7 +946,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     }
   };
 
-  // Selected non-container (ink or connector) delete pill position
   const selectedVectorDeletePos = createMemo(() => {
     const id = selectedId();
     if (!id) return null;
@@ -797,7 +963,10 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     }
 
     if (el.type === 'connector') {
-      const { x1, y1, x2, y2 } = resolveConnectorEndpoints(el, props.workspace.elementsMap());
+      const { x1, y1, x2, y2 } = resolveConnectorEndpoints(
+        el,
+        props.workspace.elementsMap()
+      );
       return { x: (x1 + x2) / 2 - 16, y: Math.min(y1, y2) - 36 };
     }
 
@@ -808,7 +977,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     <div
       id="canvas-root"
       ref={rootRef}
-      class="relative h-screen w-screen overflow-hidden"
+      class="relative overflow-hidden"
       style={{
         ...gridStyle(),
         cursor: cursorStyle(),
@@ -820,7 +989,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       onPointerLeave={() => props.workspace.broadcastCursor(0, 0, false)}
       onWheel={handleWheel}
     >
-      {/* World-Space Transformed SVG Layer for Connectors, Freehand Ink, and Draft Previews */}
+      {/* World-Space Transformed SVG Layer */}
       <svg
         class="pointer-events-none absolute top-0 left-0 h-full w-full"
         style={{ overflow: 'visible' }}
@@ -828,11 +997,14 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
         <g
           transform={`translate(${props.workspace.camera.x}, ${props.workspace.camera.y}) scale(${props.workspace.camera.zoom})`}
         >
-          {/* Committed Smart Flowchart Connectors */}
+          {/* Smart Connectors */}
           <For each={connectorElements()}>
             {(conn) => {
               const geom = createMemo(() => {
-                const pts = resolveConnectorEndpoints(conn, props.workspace.elementsMap());
+                const pts = resolveConnectorEndpoints(
+                  conn,
+                  props.workspace.elementsMap()
+                );
                 return {
                   pts,
                   ...buildConnectorGeometry(
@@ -884,7 +1056,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
             }}
           </For>
 
-          {/* Committed Perfect-Freehand Ink Strokes */}
+          {/* Perfect-Freehand Ink Strokes */}
           <For each={inkElements()}>
             {(stroke) => {
               const pathData = createMemo(() =>
@@ -909,7 +1081,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
             }}
           </For>
 
-          {/* Remote Peer Ephemeral Active Stroke Preview */}
+          {/* Remote Peer Ephemeral Stroke Preview */}
           <Show
             when={
               props.workspace.peerStrokePreview() &&
@@ -920,13 +1092,14 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
           >
             {(_) => {
               const preview = () => props.workspace.peerStrokePreview()!;
-              const path = () => buildFreehandPath(preview().points, preview().weight);
+              const path = () =>
+                buildFreehandPath(preview().points, preview().weight);
               const fill = () => resolveInkColor(preview().colorKey, props.isDark());
               return <path d={path()} fill={fill()} fill-opacity="0.82" />;
             }}
           </Show>
 
-          {/* Local Ephemeral Active Freehand Stroke */}
+          {/* Local Ephemeral Stroke */}
           <Show when={activePoints().length > 0}>
             <path
               d={buildFreehandPath(activePoints(), props.activeWeight())}
@@ -934,7 +1107,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
             />
           </Show>
 
-          {/* Draft Flowchart Shape Preview */}
+          {/* Draft Shape Bounding Preview */}
           <Show when={draftShape()}>
             {(ds) => (
               <rect
@@ -942,7 +1115,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
                 y={ds().y}
                 width={Math.max(4, ds().width)}
                 height={Math.max(4, ds().height)}
-                rx={props.shapeVariant() === 'pill' ? Math.min(ds().width, ds().height) / 2 : 8}
+                rx="8"
                 fill="none"
                 stroke="var(--accent-local)"
                 stroke-width={2 / props.workspace.camera.zoom}
@@ -951,7 +1124,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
             )}
           </Show>
 
-          {/* Draft Smart Connector Preview */}
+          {/* Draft Connector Preview */}
           <Show when={draftConnector()}>
             {(dc) => {
               const g = () =>
@@ -996,7 +1169,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
             }}
           </Show>
 
-          {/* 16px Edge-Snap Anchor Highlight Ring */}
+          {/* 16px Edge-Snap Highlight */}
           <Show when={hoverSnapPoint()}>
             {(pt) => (
               <circle
@@ -1012,33 +1185,35 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
         </g>
       </svg>
 
-      {/* World-Space Transformed HTML Layer for Interactive Flowchart Shapes & Movable Text Containers */}
+      {/* World-Space Transformed HTML Layer (Stably keyed by string ID so textareas never lose focus!) */}
       <div
         class="pointer-events-none absolute top-0 left-0 origin-top-left"
         style={{
           transform: `translate3d(${props.workspace.camera.x}px, ${props.workspace.camera.y}px, 0) scale(${props.workspace.camera.zoom})`,
         }}
       >
-        <For each={shapeElements()}>
-          {(shape) => (
+        <For each={shapeIds()}>
+          {(id) => (
             <ShapeContainerItem
-              element={shape}
-              isSelected={() => selectedId() === shape.id}
-              isEditing={() => editingId() === shape.id}
+              element={() =>
+                props.workspace.elementsMap()[id] as ShapeElement | undefined
+              }
+              isSelected={() => selectedId() === id}
+              isEditing={() => editingId() === id}
               activeTool={props.activeTool}
               isDark={props.isDark}
               zoom={() => props.workspace.camera.zoom}
-              onSelect={(id, enterEdit) => {
-                setSelectedId(id);
-                setEditingId(enterEdit ? id : null);
+              onSelect={(selId, enterEdit) => {
+                setSelectedId(selId);
+                setEditingId(enterEdit ? selId : null);
               }}
-              onChangeLabel={(id, label) =>
-                props.workspace.updateElementFields(id, { label })
+              onChangeLabel={(selId, label) =>
+                props.workspace.updateElementFields(selId, { label })
               }
               onStartDrag={startElementDrag}
               onStartResize={startElementResize}
-              onDelete={(id) => {
-                props.workspace.deleteElement(id);
+              onDelete={(selId) => {
+                props.workspace.deleteElement(selId);
                 setSelectedId(null);
                 setEditingId(null);
               }}
@@ -1047,29 +1222,31 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
           )}
         </For>
 
-        <For each={textElements()}>
-          {(txt) => (
+        <For each={textIds()}>
+          {(id) => (
             <TextContainerItem
-              element={txt}
-              isSelected={() => selectedId() === txt.id}
-              isEditing={() => editingId() === txt.id}
+              element={() =>
+                props.workspace.elementsMap()[id] as TextElement | undefined
+              }
+              isSelected={() => selectedId() === id}
+              isEditing={() => editingId() === id}
               activeTool={props.activeTool}
               isDark={props.isDark}
               zoom={() => props.workspace.camera.zoom}
-              onSelect={(id, enterEdit) => {
-                setSelectedId(id);
-                setEditingId(enterEdit ? id : null);
+              onSelect={(selId, enterEdit) => {
+                setSelectedId(selId);
+                setEditingId(enterEdit ? selId : null);
               }}
-              onChangeText={(id, text, autoHeight) =>
+              onChangeText={(selId, text, autoHeight) =>
                 props.workspace.updateElementFields(
-                  id,
+                  selId,
                   autoHeight ? { text, height: autoHeight } : { text }
                 )
               }
               onStartDrag={startElementDrag}
               onStartResize={startElementResize}
-              onDelete={(id) => {
-                props.workspace.deleteElement(id);
+              onDelete={(selId) => {
+                props.workspace.deleteElement(selId);
                 setSelectedId(null);
                 setEditingId(null);
               }}

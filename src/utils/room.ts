@@ -1,55 +1,130 @@
 import { nanoid } from 'nanoid';
 
 const ROOM_STORAGE_KEY = 'p2p_room_id';
+const ROOM_COOKIE_NAME = 'p2p_room_id';
 const THEME_STORAGE_KEY = 'p2p_studio_theme';
 
-function sanitizeRoomId(raw: string): string {
-  const cleaned = raw.replace(/^#/, '').trim();
-  // Allow alphanumeric, hyphen, underscore, 4-32 chars
-  if (/^[A-Za-z0-9_-]{4,32}$/.test(cleaned)) {
+export function sanitizeRoomId(raw: string): string {
+  // Accept either a raw room ID or a full pasted URL containing #roomId or ?room=roomId
+  let candidate = raw.trim();
+
+  if (candidate.includes('#')) {
+    candidate = candidate.split('#').pop() ?? '';
+  } else if (candidate.includes('room=')) {
+    try {
+      const url = new URL(candidate, window.location.origin);
+      candidate = url.searchParams.get('room') ?? '';
+    } catch {
+      const match = candidate.match(/[?&]room=([A-Za-z0-9_-]+)/);
+      candidate = match ? match[1] : '';
+    }
+  }
+
+  const cleaned = candidate.replace(/^[#?/]+/, '').trim();
+  if (/^[A-Za-z0-9_-]{3,36}$/.test(cleaned)) {
     return cleaned;
   }
   return '';
 }
 
-/**
- * Persistent One-Time Room Pairing:
- * On first launch without a URL hash, generate a 12-character room ID via nanoid(12)
- * and store it in localStorage.setItem('p2p_room_id', roomId) and window.location.hash.
- * On subsequent launches (including PWA home-screen launches), restore from URL hash first,
- * falling back to localStorage.
- */
+function readCookieRoomId(): string {
+  try {
+    const match = document.cookie.match(
+      new RegExp(`(?:^|; )${ROOM_COOKIE_NAME}=([^;]*)`)
+    );
+    return match ? sanitizeRoomId(decodeURIComponent(match[1])) : '';
+  } catch {
+    return '';
+  }
+}
+
+export function savePersistentRoomId(roomId: string): void {
+  const valid = sanitizeRoomId(roomId);
+  if (!valid) return;
+
+  try {
+    localStorage.setItem(ROOM_STORAGE_KEY, valid);
+  } catch {
+    // Ignore storage quota errors
+  }
+
+  try {
+    // 1-year cookie so same-browser webview -> installed Chrome PWA shares room ID
+    document.cookie = `${ROOM_COOKIE_NAME}=${encodeURIComponent(
+      valid
+    )}; path=/; max-age=31536000; SameSite=Lax`;
+  } catch {
+    // Ignore cookie errors
+  }
+
+  const targetHash = `#${valid}`;
+  if (window.location.hash !== targetHash) {
+    // Strip ?room= query param once absorbed into hash & storage
+    const cleanUrl = `${window.location.pathname}${targetHash}`;
+    window.history.replaceState(null, '', cleanUrl);
+  }
+}
+
 export function resolvePersistentRoomId(): string {
+  // 1. Check URL hash (#roomId)
   const fromHash = sanitizeRoomId(window.location.hash);
   if (fromHash) {
-    try {
-      localStorage.setItem(ROOM_STORAGE_KEY, fromHash);
-    } catch {
-      // Ignore storage quota / private mode warnings
-    }
+    savePersistentRoomId(fromHash);
     return fromHash;
   }
 
+  // 2. Check URL query (?room=roomId)
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromQuery = sanitizeRoomId(params.get('room') ?? '');
+    if (fromQuery) {
+      savePersistentRoomId(fromQuery);
+      return fromQuery;
+    }
+  } catch {
+    // Ignore
+  }
+
+  // 3. Check localStorage
   let fromStorage = '';
   try {
     fromStorage = sanitizeRoomId(localStorage.getItem(ROOM_STORAGE_KEY) ?? '');
   } catch {
     fromStorage = '';
   }
-
-  const finalId = fromStorage || nanoid(12);
-
-  try {
-    localStorage.setItem(ROOM_STORAGE_KEY, finalId);
-  } catch {
-    // Ignore storage errors
+  if (fromStorage) {
+    savePersistentRoomId(fromStorage);
+    return fromStorage;
   }
 
-  if (window.location.hash !== `#${finalId}`) {
-    window.history.replaceState(null, '', `#${finalId}`);
+  // 4. Check cookie fallback
+  const fromCookie = readCookieRoomId();
+  if (fromCookie) {
+    savePersistentRoomId(fromCookie);
+    return fromCookie;
   }
 
-  return finalId;
+  // 5. First-time launch: generate clean 10-char alphanumeric Room ID (no leading hyphen)
+  const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  let generated = '';
+  const randomRaw = nanoid(16);
+  for (let i = 0; i < randomRaw.length && generated.length < 10; i++) {
+    const ch = randomRaw[i];
+    if (/[A-Za-z0-9]/.test(ch)) {
+      generated += ch;
+    }
+  }
+  while (generated.length < 10) {
+    generated += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+
+  savePersistentRoomId(generated);
+  return generated;
+}
+
+export function buildInviteShareLink(roomId: string): string {
+  const base = `${window.location.origin}${window.location.pathname}`;
+  return `${base}?room=${encodeURIComponent(roomId)}#${encodeURIComponent(roomId)}`;
 }
 
 export function getInitialTheme(): 'light' | 'dark' {
@@ -71,8 +146,10 @@ export function persistTheme(theme: 'light' | 'dark'): void {
     // Ignore
   }
   document.documentElement.setAttribute('data-theme', theme);
-  const metaTheme = document.querySelector('meta[name="theme-color"]');
-  if (metaTheme) {
-    metaTheme.setAttribute('content', theme === 'dark' ? '#131316' : '#FAF9F6');
-  }
+  document.documentElement.style.colorScheme = theme;
+  const colorHex = theme === 'dark' ? '#131316' : '#FAF9F6';
+  document.body?.style.setProperty('background-color', colorHex);
+
+  const metaThemes = document.querySelectorAll('meta[name="theme-color"]');
+  metaThemes.forEach((m) => m.setAttribute('content', colorHex));
 }

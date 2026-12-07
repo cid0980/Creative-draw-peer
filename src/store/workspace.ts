@@ -2,7 +2,9 @@ import { batch, createSignal } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import * as Y from 'yjs';
 import { IndexeddbPersistence } from 'y-indexeddb';
-import { joinRoom } from 'trystero/mqtt';
+import { joinRoom as joinMqttRoom } from 'trystero/mqtt';
+import { joinRoom as joinNostrRoom } from 'trystero/nostr';
+import { joinRoom as joinTorrentRoom } from 'trystero/torrent';
 import { nanoid } from 'nanoid';
 import type {
   CameraState,
@@ -14,13 +16,22 @@ import type {
   PeerStrokePreviewPayload,
 } from '../types';
 
-const APP_ID = 'tactile-studio-p2p-whiteboard-v1';
+const APP_ID = 'tactile-studio-p2p-whiteboard-v2';
 const LOCAL_ORIGIN = 'local-studio-edit';
 const REMOTE_ORIGIN = 'remote-p2p-sync';
 
 const HEARTBEAT_INTERVAL_MS = 3000;
 const PONG_TIMEOUT_MS = 6000;
 const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000];
+
+// Explicit Google + Cloudflare STUN servers to maximize mobile 4G/VoLTE NAT traversal
+const RTC_CONFIG: RTCConfiguration = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ],
+};
 
 export interface WorkspaceController {
   roomId: string;
@@ -29,11 +40,13 @@ export interface WorkspaceController {
   activePageIndex: () => number;
   setActivePageByIndex: (index: number, broadcast?: boolean) => void;
   createNewPage: () => void;
-  elementsList: () => CanvasElement[];
+  elementIds: () => string[];
   elementsMap: () => Record<string, CanvasElement>;
+  elementsList: () => CanvasElement[];
   upsertElement: (el: CanvasElement) => void;
   updateElementFields: (id: string, partial: Partial<CanvasElement>) => void;
   deleteElement: (id: string) => void;
+  deleteElementsBatch: (ids: string[]) => void;
   undo: () => void;
   canUndo: () => boolean;
   camera: CameraState;
@@ -53,31 +66,40 @@ export interface WorkspaceController {
   dispose: () => void;
 }
 
+type GenericRoom = ReturnType<typeof joinMqttRoom>;
+
+interface TransportHandles {
+  room: GenericRoom;
+  txYjsSync: (data: Uint8Array, target?: string) => Promise<void[]>;
+  txStateVec: (data: Uint8Array, target?: string) => Promise<void[]>;
+  txCursor: (data: PeerCursorPayload, target?: string) => Promise<void[]>;
+  txPreview: (data: PeerStrokePreviewPayload, target?: string) => Promise<void[]>;
+  txCamera: (data: PeerCameraPayload, target?: string) => Promise<void[]>;
+  txPing: (ts: number, target?: string) => Promise<void[]>;
+}
+
 export function createWorkspace(roomId: string): WorkspaceController {
   const ydoc = new Y.Doc();
   const yPages = ydoc.getArray<PageMeta>('pages');
   const yElements = ydoc.getMap<Y.Map<CanvasElement>>('elements');
 
-  // Local-First CRDT Storage via IndexedDB
   const idbPersistence = new IndexeddbPersistence(`studio_room_${roomId}`, ydoc);
 
   const [pages, setPages] = createSignal<PageMeta[]>([]);
   const [activePageId, setActivePageId] = createSignal<string>('page-1');
+  const [elementIds, setElementIds] = createSignal<string[]>([]);
   const [elementsList, setElementsList] = createSignal<CanvasElement[]>([]);
   const [elementsMap, setElementsMap] = createSignal<Record<string, CanvasElement>>({});
   const [canUndo, setCanUndo] = createSignal(false);
 
-  // Camera store (clamped 0.2 to 4.0)
   const [camera, setCameraStore] = createStore<CameraState>({
     x: 0,
     y: 0,
     zoom: 1,
   });
 
-  // Synchronized Follow Mode (isFollowingPeer = true by default)
   const [isFollowingPeer, setIsFollowingPeerSignal] = createSignal<boolean>(true);
 
-  // Network and Remote Peer state
   const [networkHealth, setNetworkHealth] = createSignal<NetworkHealth>('offline');
   const [rttMs, setRttMs] = createSignal<number | null>(null);
   const [peerCount, setPeerCount] = createSignal<number>(0);
@@ -86,7 +108,6 @@ export function createWorkspace(roomId: string): WorkspaceController {
     createSignal<PeerStrokePreviewPayload | null>(null);
   const [peerCamera, setPeerCamera] = createSignal<PeerCameraPayload | null>(null);
 
-  // Per-page Y.UndoManager tracking local edits only
   let undoManager: Y.UndoManager | null = null;
 
   function ensureInitialPage(): void {
@@ -103,7 +124,6 @@ export function createWorkspace(roomId: string): WorkspaceController {
         }
       }, LOCAL_ORIGIN);
     } else {
-      // Deduplicate deterministic 'page-1' if both peers initialized offline before first sync
       const all = yPages.toArray();
       const seen = new Set<string>();
       const duplicateIndices: number[] = [];
@@ -158,7 +178,6 @@ export function createWorkspace(roomId: string): WorkspaceController {
     const arr = yPages.toArray();
     if (arr.length === 0) return;
 
-    // Deduplicate by id when reading in case of concurrent creation
     const unique: PageMeta[] = [];
     const seen = new Set<string>();
     for (const p of arr) {
@@ -183,6 +202,7 @@ export function createWorkspace(roomId: string): WorkspaceController {
       batch(() => {
         setElementsList([]);
         setElementsMap({});
+        setElementIds((prev) => (prev.length === 0 ? prev : []));
       });
       return;
     }
@@ -197,13 +217,24 @@ export function createWorkspace(roomId: string): WorkspaceController {
     });
 
     list.sort((a, b) => a.createdAt - b.createdAt);
+    const nextIds = list.map((item) => item.id);
+
     batch(() => {
       setElementsMap(mapObj);
       setElementsList(list);
+      // Only update elementIds array if IDs or order actually changed — prevents DOM unmounting on keystroke!
+      setElementIds((prev) => {
+        if (
+          prev.length === nextIds.length &&
+          prev.every((id, idx) => id === nextIds[idx])
+        ) {
+          return prev;
+        }
+        return nextIds;
+      });
     });
   }
 
-  // Initialize immediately so local render happens in <50ms even before IDB resolves
   ensureInitialPage();
   syncPagesFromYjs();
   setupUndoManagerForPage(activePageId());
@@ -224,8 +255,7 @@ export function createWorkspace(roomId: string): WorkspaceController {
     syncElementsFromYjs();
   });
 
-  // BroadcastChannel fallback so two tabs on the same browser ALSO sync instantaneously
-  // in addition to Trystero WebRTC (handy for instant single-device multi-tab testing)
+  // Same-device multi-tab instant BroadcastChannel mirror
   let localBroadcast: BroadcastChannel | null = null;
   const tabInstanceId = nanoid(8);
   try {
@@ -278,7 +308,6 @@ export function createWorkspace(roomId: string): WorkspaceController {
       }
     }
 
-    // Center alignment adjustment across differing screen dimensions
     const peerCenterWorldX =
       (payload.viewportWidth / 2 - payload.camera.x) / payload.camera.zoom;
     const peerCenterWorldY =
@@ -295,20 +324,8 @@ export function createWorkspace(roomId: string): WorkspaceController {
     };
   }
 
-  // Trystero Room + Heartbeat + Exponential Backoff Reconnect State
-  let room: ReturnType<typeof joinRoom> | null = null;
-  let sendYjsSync: ((data: Uint8Array, target?: string) => Promise<void[]>) | null = null;
-  let sendCursorAction:
-    | ((data: PeerCursorPayload, target?: string) => Promise<void[]>)
-    | null = null;
-  let sendPreviewAction:
-    | ((data: PeerStrokePreviewPayload, target?: string) => Promise<void[]>)
-    | null = null;
-  let sendCameraAction:
-    | ((data: PeerCameraPayload, target?: string) => Promise<void[]>)
-    | null = null;
-  let sendPingAction: ((ts: number, target?: string) => Promise<void[]>) | null = null;
-
+  // Multi-Relay Redundant P2P Transport (MQTT + Nostr + WebTorrent)
+  let transports: TransportHandles[] = [];
   const connectedPeers = new Map<string, { lastPongAt: number; rtt: number }>();
   let hadConnectedPeerInSession = false;
   let backoffAttempt = 0;
@@ -325,33 +342,46 @@ export function createWorkspace(roomId: string): WorkspaceController {
     if (connectedPeers.size === 0) {
       setPeerCount(0);
       setRttMs(null);
-      setNetworkHealth(hadConnectedPeerInSession && !navigator.onLine ? 'reconnecting' : 'offline');
+      setNetworkHealth(
+        hadConnectedPeerInSession && !navigator.onLine ? 'reconnecting' : 'offline'
+      );
       return;
     }
 
     setPeerCount(connectedPeers.size);
-    let worstRtt = 0;
-    let oldestPongDelta = 0;
+    let bestRtt = Infinity;
+    let freshestPongDelta = Infinity;
     const now = Date.now();
 
     connectedPeers.forEach((info) => {
-      if (info.rtt > worstRtt) worstRtt = info.rtt;
+      if (info.rtt < bestRtt) bestRtt = info.rtt;
       const delta = now - info.lastPongAt;
-      if (delta > oldestPongDelta) oldestPongDelta = delta;
+      if (delta < freshestPongDelta) freshestPongDelta = delta;
     });
 
-    setRttMs(Math.round(worstRtt));
+    setRttMs(Math.round(bestRtt));
 
-    if (oldestPongDelta >= PONG_TIMEOUT_MS) {
+    if (freshestPongDelta >= PONG_TIMEOUT_MS) {
       triggerExponentialReconnect();
       return;
     }
 
-    if (worstRtt >= 300) {
+    if (bestRtt >= 300) {
       setNetworkHealth('weak');
     } else {
       setNetworkHealth('connected');
     }
+  }
+
+  function cleanupTransports(): void {
+    for (const t of transports) {
+      try {
+        t.room.leave();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    transports = [];
   }
 
   function triggerExponentialReconnect(): void {
@@ -369,136 +399,148 @@ export function createWorkspace(roomId: string): WorkspaceController {
 
     reconnectTimer = window.setTimeout(() => {
       if (disposed) return;
-      try {
-        room?.leave();
-      } catch {
-        // Ignore cleanup errors on dead WebRTC channels
-      }
+      cleanupTransports();
       connectedPeers.clear();
       isReconnecting = false;
-      connectTrysteroRoom();
+      connectAllTransports();
     }, delay);
   }
 
-  function connectTrysteroRoom(): void {
+  function wireSingleRoom(tag: string, room: GenericRoom): TransportHandles {
+    const [txYjsSync, rxYjsSync] = room.makeAction<Uint8Array>('yjs-sync');
+    const [txStateVec, rxStateVec] = room.makeAction<Uint8Array>('yjs-sv');
+    const [txCursor, rxCursor] = room.makeAction<PeerCursorPayload>('cursor');
+    const [txPreview, rxPreview] = room.makeAction<PeerStrokePreviewPayload>('preview');
+    const [txCamera, rxCamera] = room.makeAction<PeerCameraPayload>('camera');
+    const [txPing, rxPing] = room.makeAction<number>('hb-ping');
+    const [txPong, rxPong] = room.makeAction<number>('hb-pong');
+
+    const peerKey = (peerId: string) => `${tag}:${peerId}`;
+
+    rxYjsSync((binaryPayload, peerId) => {
+      const bytes =
+        binaryPayload instanceof Uint8Array
+          ? binaryPayload
+          : new Uint8Array(binaryPayload as ArrayBuffer);
+      Y.applyUpdate(ydoc, bytes, REMOTE_ORIGIN);
+      const info = connectedPeers.get(peerKey(peerId));
+      if (info) info.lastPongAt = Date.now();
+    });
+
+    rxStateVec((remoteSvBytes, peerId) => {
+      const sv =
+        remoteSvBytes instanceof Uint8Array
+          ? remoteSvBytes
+          : new Uint8Array(remoteSvBytes as ArrayBuffer);
+      const diffUpdate = Y.encodeStateAsUpdate(ydoc, sv);
+      txYjsSync(diffUpdate, peerId).catch(() => {});
+    });
+
+    rxCursor((payload) => {
+      setPeerCursor(payload);
+    });
+
+    rxPreview((payload) => {
+      setPeerStrokePreview(payload.active ? payload : null);
+    });
+
+    rxCamera((payload) => {
+      applyIncomingCameraPayload(payload);
+    });
+
+    rxPing((sentTimestamp, peerId) => {
+      txPong(sentTimestamp, peerId).catch(() => {});
+      const existing = connectedPeers.get(peerKey(peerId));
+      if (existing) existing.lastPongAt = Date.now();
+    });
+
+    rxPong((sentTimestamp, peerId) => {
+      const now = Date.now();
+      const measuredRtt = Math.max(1, now - sentTimestamp);
+      connectedPeers.set(peerKey(peerId), {
+        lastPongAt: now,
+        rtt: measuredRtt,
+      });
+      backoffAttempt = 0;
+      isReconnecting = false;
+      evaluateHealthState();
+    });
+
+    room.onPeerJoin((peerId) => {
+      hadConnectedPeerInSession = true;
+      backoffAttempt = 0;
+      isReconnecting = false;
+      connectedPeers.set(peerKey(peerId), {
+        lastPongAt: Date.now(),
+        rtt: 55,
+      });
+      evaluateHealthState();
+
+      const sv = Y.encodeStateVector(ydoc);
+      txStateVec(sv, peerId).catch(() => {});
+      const fullUpdate = Y.encodeStateAsUpdate(ydoc);
+      txYjsSync(fullUpdate, peerId).catch(() => {});
+      txCamera(
+        {
+          pageId: activePageId(),
+          camera: { x: camera.x, y: camera.y, zoom: camera.zoom },
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          timestamp: Date.now(),
+        },
+        peerId
+      ).catch(() => {});
+    });
+
+    room.onPeerLeave((peerId) => {
+      connectedPeers.delete(peerKey(peerId));
+      if (connectedPeers.size === 0) {
+        setPeerCursor(null);
+        setPeerStrokePreview(null);
+      }
+      evaluateHealthState();
+    });
+
+    return {
+      room,
+      txYjsSync,
+      txStateVec,
+      txCursor,
+      txPreview,
+      txCamera,
+      txPing,
+    };
+  }
+
+  function connectAllTransports(): void {
     if (disposed) return;
+    cleanupTransports();
 
-    try {
-      room = joinRoom({ appId: APP_ID }, roomId);
+    const strategies: Array<{ name: string; fn: typeof joinMqttRoom }> = [
+      { name: 'nostr', fn: joinNostrRoom as unknown as typeof joinMqttRoom },
+      { name: 'torrent', fn: joinTorrentRoom as unknown as typeof joinMqttRoom },
+      { name: 'mqtt', fn: joinMqttRoom },
+    ];
 
-      // Action names must be <= 12 bytes in Trystero
-      const [txYjsSync, rxYjsSync] = room.makeAction<Uint8Array>('yjs-sync');
-      const [txStateVec, rxStateVec] = room.makeAction<Uint8Array>('yjs-sv');
-      const [txCursor, rxCursor] = room.makeAction<PeerCursorPayload>('cursor');
-      const [txPreview, rxPreview] = room.makeAction<PeerStrokePreviewPayload>('preview');
-      const [txCamera, rxCamera] = room.makeAction<PeerCameraPayload>('camera');
-      const [txPing, rxPing] = room.makeAction<number>('hb-ping');
-      const [txPong, rxPong] = room.makeAction<number>('hb-pong');
+    for (const strat of strategies) {
+      try {
+        const rm = strat.fn(
+          { appId: APP_ID, rtcConfig: RTC_CONFIG },
+          roomId
+        );
+        transports.push(wireSingleRoom(strat.name, rm));
+      } catch {
+        // Continue with remaining relay strategies if one fails
+      }
+    }
 
-      sendYjsSync = txYjsSync;
-      sendCursorAction = txCursor;
-      sendPreviewAction = txPreview;
-      sendCameraAction = txCamera;
-      sendPingAction = txPing;
-
-      rxYjsSync((binaryPayload, peerId) => {
-        const bytes =
-          binaryPayload instanceof Uint8Array
-            ? binaryPayload
-            : new Uint8Array(binaryPayload as ArrayBuffer);
-        Y.applyUpdate(ydoc, bytes, REMOTE_ORIGIN);
-        const peerInfo = connectedPeers.get(peerId);
-        if (peerInfo) {
-          peerInfo.lastPongAt = Date.now();
-        }
-      });
-
-      // Full Y.encodeStateVector diff exchange on connect / reconnect
-      rxStateVec((remoteSvBytes, peerId) => {
-        const sv =
-          remoteSvBytes instanceof Uint8Array
-            ? remoteSvBytes
-            : new Uint8Array(remoteSvBytes as ArrayBuffer);
-        const diffUpdate = Y.encodeStateAsUpdate(ydoc, sv);
-        txYjsSync(diffUpdate, peerId).catch(() => {});
-      });
-
-      rxCursor((payload) => {
-        setPeerCursor(payload);
-      });
-
-      rxPreview((payload) => {
-        setPeerStrokePreview(payload.active ? payload : null);
-      });
-
-      rxCamera((payload) => {
-        applyIncomingCameraPayload(payload);
-      });
-
-      rxPing((sentTimestamp, peerId) => {
-        txPong(sentTimestamp, peerId).catch(() => {});
-        const existing = connectedPeers.get(peerId);
-        if (existing) {
-          existing.lastPongAt = Date.now();
-        }
-      });
-
-      rxPong((sentTimestamp, peerId) => {
-        const now = Date.now();
-        const measuredRtt = Math.max(1, now - sentTimestamp);
-        connectedPeers.set(peerId, {
-          lastPongAt: now,
-          rtt: measuredRtt,
-        });
-        backoffAttempt = 0;
-        isReconnecting = false;
-        evaluateHealthState();
-      });
-
-      room.onPeerJoin((peerId) => {
-        hadConnectedPeerInSession = true;
-        backoffAttempt = 0;
-        isReconnecting = false;
-        connectedPeers.set(peerId, {
-          lastPongAt: Date.now(),
-          rtt: 45,
-        });
-        evaluateHealthState();
-
-        // Exchange full Y.encodeStateVector diff immediately on connect/reconnect
-        const sv = Y.encodeStateVector(ydoc);
-        txStateVec(sv, peerId).catch(() => {});
-        // Also push current state update and camera
-        const fullUpdate = Y.encodeStateAsUpdate(ydoc);
-        txYjsSync(fullUpdate, peerId).catch(() => {});
-        txCamera(
-          {
-            pageId: activePageId(),
-            camera: { x: camera.x, y: camera.y, zoom: camera.zoom },
-            viewportWidth: window.innerWidth,
-            viewportHeight: window.innerHeight,
-            timestamp: Date.now(),
-          },
-          peerId
-        ).catch(() => {});
-      });
-
-      room.onPeerLeave((peerId) => {
-        connectedPeers.delete(peerId);
-        if (connectedPeers.size === 0) {
-          setPeerCursor(null);
-          setPeerStrokePreview(null);
-        }
-        evaluateHealthState();
-      });
-    } catch {
+    if (transports.length === 0) {
       triggerExponentialReconnect();
     }
   }
 
-  connectTrysteroRoom();
+  connectAllTransports();
 
-  // Setup local BroadcastChannel mirror so same-browser multi-tab syncs with zero latency too
   if (localBroadcast) {
     localBroadcast.onmessage = (ev) => {
       const msg = ev.data;
@@ -554,11 +596,10 @@ export function createWorkspace(roomId: string): WorkspaceController {
     localBroadcast.postMessage({ sender: tabInstanceId, type: 'hello' });
   }
 
-  // Forward local Yjs binary delta updates to Trystero & BroadcastChannel
   const handleYjsUpdate = (update: Uint8Array, origin: unknown) => {
     if (origin === REMOTE_ORIGIN) return;
-    if (sendYjsSync) {
-      sendYjsSync(update).catch(() => {});
+    for (const t of transports) {
+      t.txYjsSync(update).catch(() => {});
     }
     localBroadcast?.postMessage({
       sender: tabInstanceId,
@@ -568,11 +609,12 @@ export function createWorkspace(roomId: string): WorkspaceController {
   };
   ydoc.on('update', handleYjsUpdate);
 
-  // 3000ms Heartbeat Ping/Pong + 6000ms Timeout Detector
   const heartbeatTimer = window.setInterval(() => {
     const now = Date.now();
-    if (sendPingAction && connectedPeers.size > 0) {
-      sendPingAction(now).catch(() => {});
+    if (connectedPeers.size > 0) {
+      for (const t of transports) {
+        t.txPing(now).catch(() => {});
+      }
     }
     localBroadcast?.postMessage({
       sender: tabInstanceId,
@@ -583,9 +625,9 @@ export function createWorkspace(roomId: string): WorkspaceController {
   }, HEARTBEAT_INTERVAL_MS);
 
   const handleOnline = () => {
-    if (hadConnectedPeerInSession && connectedPeers.size === 0) {
-      backoffAttempt = 0;
-      triggerExponentialReconnect();
+    backoffAttempt = 0;
+    if (connectedPeers.size === 0) {
+      connectAllTransports();
     }
   };
   const handleOffline = () => {
@@ -598,7 +640,6 @@ export function createWorkspace(roomId: string): WorkspaceController {
   window.addEventListener('online', handleOnline);
   window.addEventListener('offline', handleOffline);
 
-  // Adaptive Throttling: 50ms (20Hz) normally, relaxed to 120ms on Weak Signal (RTT >= 300ms)
   let lastCursorSentAt = 0;
   let lastPreviewSentAt = 0;
   let lastCameraSentAt = 0;
@@ -619,7 +660,9 @@ export function createWorkspace(roomId: string): WorkspaceController {
       y,
       active,
     };
-    sendCursorAction?.(payload).catch(() => {});
+    for (const t of transports) {
+      t.txCursor(payload).catch(() => {});
+    }
     localBroadcast?.postMessage({
       sender: tabInstanceId,
       type: 'cursor',
@@ -633,7 +676,9 @@ export function createWorkspace(roomId: string): WorkspaceController {
     if (preview.active && now - lastPreviewSentAt < interval) return;
     lastPreviewSentAt = now;
 
-    sendPreviewAction?.(preview).catch(() => {});
+    for (const t of transports) {
+      t.txPreview(preview).catch(() => {});
+    }
     localBroadcast?.postMessage({
       sender: tabInstanceId,
       type: 'preview',
@@ -653,7 +698,9 @@ export function createWorkspace(roomId: string): WorkspaceController {
       viewportHeight: window.innerHeight,
       timestamp: now,
     };
-    sendCameraAction?.(payload).catch(() => {});
+    for (const t of transports) {
+      t.txCamera(payload).catch(() => {});
+    }
     localBroadcast?.postMessage({
       sender: tabInstanceId,
       type: 'camera',
@@ -661,7 +708,6 @@ export function createWorkspace(roomId: string): WorkspaceController {
     });
   }
 
-  // Page & Element Mutations
   const activePageIndex = () => {
     const idx = pages().findIndex((p) => p.id === activePageId());
     return idx >= 0 ? idx : 0;
@@ -725,6 +771,18 @@ export function createWorkspace(roomId: string): WorkspaceController {
     }, LOCAL_ORIGIN);
   }
 
+  function deleteElementsBatch(ids: string[]): void {
+    if (ids.length === 0) return;
+    const pageMap = getOrCreatePageMap(activePageId());
+    ydoc.transact(() => {
+      for (const id of ids) {
+        if (pageMap.has(id)) {
+          pageMap.delete(id);
+        }
+      }
+    }, LOCAL_ORIGIN);
+  }
+
   function undo(): void {
     if (undoManager && undoManager.undoStack.length > 0) {
       undoManager.undo();
@@ -740,12 +798,6 @@ export function createWorkspace(roomId: string): WorkspaceController {
         ? Math.max(0.2, Math.min(4.0, next.zoom))
         : camera.zoom;
 
-    // Spec Section 5:
-    // "Free-Roam & One-Tap Snap-Back: Manually panning or pinching sets isFollowingPeer(false)
-    // immediately and displays a floating pill above the dock with a Crosshair icon and label
-    // Return to Peer View."
-    // Note: if there is an active remote peer camera, manual pan/pinch unfollows peer so user can free-roam;
-    // simultaneously if peer is following us, we still broadcast our viewport when we draw or if peer isn't driving.
     if (fromManualNavigation && peerCount() > 0 && peerCamera() !== null) {
       targetFollowCamera = null;
       setIsFollowingPeerSignal(false);
@@ -790,11 +842,7 @@ export function createWorkspace(roomId: string): WorkspaceController {
     localBroadcast?.close();
     ydoc.off('update', handleYjsUpdate);
     undoManager?.destroy();
-    try {
-      room?.leave();
-    } catch {
-      // Ignore
-    }
+    cleanupTransports();
     idbPersistence.destroy();
     ydoc.destroy();
   }
@@ -806,11 +854,13 @@ export function createWorkspace(roomId: string): WorkspaceController {
     activePageIndex,
     setActivePageByIndex,
     createNewPage,
-    elementsList,
+    elementIds,
     elementsMap,
+    elementsList,
     upsertElement,
     updateElementFields,
     deleteElement,
+    deleteElementsBatch,
     undo,
     canUndo,
     camera,
