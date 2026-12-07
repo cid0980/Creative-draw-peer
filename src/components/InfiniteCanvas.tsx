@@ -1417,84 +1417,6 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
           )}
         </For>
 
-        {/* Live Floating Handwriting Recognition Preview Pill */}
-        <Show when={livePreview()}>
-          {(preview) => (
-            <div
-              class="studio-island pointer-events-auto absolute flex items-center gap-1.5 rounded-full px-2.5 py-1 shadow-lg"
-              style={{
-                transform: `translate3d(${Math.round(
-                  preview().box.minX
-                )}px, ${Math.round(preview().box.minY - 12)}px, 0) scale(${Math.min(
-                  1.35,
-                  Math.max(0.72, 1 / props.workspace.camera.zoom)
-                )})`,
-                'transform-origin': 'bottom left',
-                'z-index': '45',
-                border: preview().solved
-                  ? '1px solid rgba(37, 99, 235, 0.45)'
-                  : 'var(--border-hairline)',
-              }}
-              onPointerDown={(e) => e.stopPropagation()}
-            >
-              {/* Primary Candidate - One-Tap Apply */}
-              <button
-                type="button"
-                class="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors"
-                style={{
-                  background: 'var(--accent-local)',
-                  color: '#FFFFFF',
-                  'font-family':
-                    preview().kind === 'smart-math'
-                      ? "'JetBrains Mono', monospace"
-                      : "'Plus Jakarta Sans', sans-serif",
-                }}
-                onClick={() => flushPendingRecognitionStrokes(preview().primaryText)}
-                title="Apply recognized text now"
-              >
-                <Check size={12} strokeWidth={2.25} />
-                <span class="max-w-[220px] truncate">{preview().primaryText}</span>
-              </button>
-
-              {/* Top-2 Alternative Candidate (when available) */}
-              <Show when={preview().altText}>
-                {(alt) => (
-                  <button
-                    type="button"
-                    class="rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors"
-                    style={{
-                      background: 'var(--bg-control-hover)',
-                      color: 'var(--text-primary)',
-                      border: 'var(--border-hairline)',
-                      'font-family':
-                        preview().kind === 'smart-math'
-                          ? "'JetBrains Mono', monospace"
-                          : "'Plus Jakarta Sans', sans-serif",
-                    }}
-                    onClick={() => flushPendingRecognitionStrokes(alt())}
-                    title="Use second-best match instead"
-                  >
-                    <span class="opacity-60">or </span>
-                    <span class="max-w-[160px] truncate">{alt()}</span>
-                  </button>
-                )}
-              </Show>
-
-              {/* Keep Raw Ink without Converting */}
-              <button
-                type="button"
-                class="studio-btn h-6 w-6 rounded-full"
-                style={{ color: 'var(--text-muted)' }}
-                onClick={keepPendingInkWithoutConverting}
-                title="Keep raw ink strokes"
-                aria-label="Keep raw ink strokes"
-              >
-                <X size={12} strokeWidth={2} />
-              </button>
-            </div>
-          )}
-        </Show>
-
         {/* Delete Button for selected Ink Stroke or Connector */}
         <Show when={selectedVectorDeletePos()}>
           {(pos) => (
@@ -1528,6 +1450,83 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
           )}
         </Show>
       </div>
+
+      {/* Top-Pinned Handwriting Recognition Bar (Never sits on the canvas or blocks adjacent writing!) */}
+      <Show when={livePreview()}>
+        {(preview) => (
+          <div
+            class="pointer-events-none fixed inset-x-0 z-30 flex justify-center px-3"
+            style={{
+              top: 'max(56px, calc(env(safe-area-inset-top, 10px) + 48px))',
+            }}
+          >
+            <div
+              class="studio-island pointer-events-auto flex max-w-[calc(100vw-24px)] items-center gap-1.5 rounded-full px-2.5 py-1 shadow-md"
+              style={{
+                border: preview().solved
+                  ? '1px solid rgba(37, 99, 235, 0.45)'
+                  : 'var(--border-hairline)',
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              {/* Primary Candidate - One-Tap Apply */}
+              <button
+                type="button"
+                class="flex min-w-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors"
+                style={{
+                  background: 'var(--accent-local)',
+                  color: '#FFFFFF',
+                  'font-family':
+                    preview().kind === 'smart-math'
+                      ? "'JetBrains Mono', monospace"
+                      : "'Plus Jakarta Sans', sans-serif",
+                }}
+                onClick={() => flushPendingRecognitionStrokes(preview().primaryText)}
+                title="Apply recognized text now"
+              >
+                <Check size={12} strokeWidth={2.25} class="shrink-0" />
+                <span class="max-w-[180px] truncate">{preview().primaryText}</span>
+              </button>
+
+              {/* Top-2 Alternative Candidate (when available) */}
+              <Show when={preview().altText}>
+                {(alt) => (
+                  <button
+                    type="button"
+                    class="flex min-w-0 items-center rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors"
+                    style={{
+                      background: 'var(--bg-control-hover)',
+                      color: 'var(--text-primary)',
+                      border: 'var(--border-hairline)',
+                      'font-family':
+                        preview().kind === 'smart-math'
+                          ? "'JetBrains Mono', monospace"
+                          : "'Plus Jakarta Sans', sans-serif",
+                    }}
+                    onClick={() => flushPendingRecognitionStrokes(alt())}
+                    title="Use second-best match instead"
+                  >
+                    <span class="opacity-60">or&nbsp;</span>
+                    <span class="max-w-[130px] truncate">{alt()}</span>
+                  </button>
+                )}
+              </Show>
+
+              {/* Keep Raw Ink without Converting */}
+              <button
+                type="button"
+                class="studio-btn h-6 w-6 shrink-0 rounded-full"
+                style={{ color: 'var(--text-muted)' }}
+                onClick={keepPendingInkWithoutConverting}
+                title="Keep raw ink strokes"
+                aria-label="Keep raw ink strokes"
+              >
+                <X size={12} strokeWidth={2} />
+              </button>
+            </div>
+          </div>
+        )}
+      </Show>
     </div>
   );
 }
