@@ -163,6 +163,10 @@ export default function App() {
         networkHealth={() => workspace().networkHealth()}
         rttMs={() => workspace().rttMs()}
         peerCount={() => workspace().peerCount()}
+        openRelayCount={() => workspace().openRelayCount()}
+        relayDetails={() => workspace().relayDetails()}
+        onForceReconnect={() => workspace().forceReconnect()}
+        onRunDiagnostics={() => workspace().runDiagnostics()}
         pageIndex={() => workspace().activePageIndex()}
         totalPages={() => workspace().pages().length}
         zoom={() => workspace().camera.zoom}

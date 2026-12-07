@@ -1,22 +1,31 @@
-import { createSignal, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import {
+  Activity,
   Check,
   ChevronLeft,
   ChevronRight,
+  CircleCheck,
+  CircleX,
   Copy,
   Download,
   Maximize2,
   Minimize2,
   Moon,
   Plus,
+  Radio,
   RefreshCw,
+  RotateCw,
   Settings,
   Share2,
   Sun,
   X,
 } from 'lucide-solid';
 import { buildInviteShareLink, sanitizeRoomId } from '../utils/room';
-import type { NetworkHealth } from '../types';
+import type {
+  ConnectionDiagnosticsResult,
+  NetworkHealth,
+  RelayHealthDetail,
+} from '../types';
 
 interface TopHeaderProps {
   roomId: () => string;
@@ -24,6 +33,10 @@ interface TopHeaderProps {
   networkHealth: () => NetworkHealth;
   rttMs: () => number | null;
   peerCount: () => number;
+  openRelayCount: () => number;
+  relayDetails: () => RelayHealthDetail[];
+  onForceReconnect: () => void;
+  onRunDiagnostics: () => Promise<ConnectionDiagnosticsResult>;
   pageIndex: () => number;
   totalPages: () => number;
   zoom: () => number;
@@ -43,6 +56,11 @@ export function TopHeader(props: TopHeaderProps) {
   const [roomInput, setRoomInput] = createSignal('');
   const [isFullscreen, setIsFullscreen] = createSignal(false);
 
+  const [testingConn, setTestingConn] = createSignal(false);
+  const [diagResult, setDiagResult] =
+    createSignal<ConnectionDiagnosticsResult | null>(null);
+  const [reconnectingSpin, setReconnectingSpin] = createSignal(false);
+
   let copyResetTimer: number | null = null;
 
   const statusMeta = () => {
@@ -52,29 +70,36 @@ export function TopHeader(props: TopHeaderProps) {
         return {
           label: 'Connected',
           shortLabel: 'Live',
-          dotColor: '#10B981',
+          dotColor: '#10B981', // Emerald
           pulse: false,
         };
       case 'weak':
         return {
           label: 'Weak Signal',
           shortLabel: 'Weak',
-          dotColor: '#F59E0B',
+          dotColor: '#F59E0B', // Amber
+          pulse: false,
+        };
+      case 'waiting':
+        return {
+          label: 'Ready (1/2)',
+          shortLabel: 'Ready',
+          dotColor: '#3B82F6', // Blue: Online on relays, waiting for peer to join
           pulse: false,
         };
       case 'reconnecting':
         return {
           label: 'Reconnecting',
           shortLabel: 'Sync',
-          dotColor: '#F43F5E',
+          dotColor: '#F43F5E', // Rose
           pulse: true,
         };
       case 'offline':
       default:
         return {
           label: 'Offline',
-          shortLabel: 'Solo',
-          dotColor: '#71717A',
+          shortLabel: 'Offline',
+          dotColor: '#71717A', // Zinc
           pulse: false,
         };
     }
@@ -117,6 +142,35 @@ export function TopHeader(props: TopHeaderProps) {
     handleCopyInviteLink();
   };
 
+  const handleQuickReconnect = () => {
+    setReconnectingSpin(true);
+    props.onForceReconnect();
+    window.setTimeout(() => setReconnectingSpin(false), 1200);
+  };
+
+  const handleRunTestConnection = async () => {
+    if (testingConn()) return;
+    setTestingConn(true);
+    try {
+      const res = await props.onRunDiagnostics();
+      setDiagResult(res);
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  const handleHardReloadApp = async () => {
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update()));
+      }
+    } catch {
+      // Ignore
+    }
+    window.location.reload();
+  };
+
   const handleToggleFullscreen = async () => {
     try {
       if (!document.fullscreenElement) {
@@ -129,7 +183,7 @@ export function TopHeader(props: TopHeaderProps) {
         setIsFullscreen(false);
       }
     } catch {
-      // Ignore if browser blocks fullscreen API
+      // Ignore
     }
   };
 
@@ -143,6 +197,7 @@ export function TopHeader(props: TopHeaderProps) {
     const cleaned = sanitizeRoomId(roomInput());
     if (!cleaned) return;
     props.onChangeRoomId(cleaned);
+    setDiagResult(null);
     setSettingsOpen(false);
   };
 
@@ -154,6 +209,7 @@ export function TopHeader(props: TopHeaderProps) {
     }
     setRoomInput(id);
     props.onChangeRoomId(id);
+    setDiagResult(null);
     setSettingsOpen(false);
   };
 
@@ -163,34 +219,42 @@ export function TopHeader(props: TopHeaderProps) {
     <>
       {/* Responsive Non-Overlapping Top Spatial Bar */}
       <header
-        class="pointer-events-none fixed top-0 right-0 left-0 z-30 flex items-center justify-between gap-2 px-2.5 pt-2.5 sm:px-3 sm:pt-3"
+        class="pointer-events-none fixed top-0 right-0 left-0 z-30 flex items-center justify-between gap-1.5 px-2 pt-2 sm:gap-2 sm:px-3 sm:pt-3"
         style={{ 'padding-top': 'max(10px, env(safe-area-inset-top, 10px))' }}
       >
-        {/* Left Island: Connection Health + Room ID + Copy + Settings */}
+        {/* Left Island: Status + Refresh/Reconnect + Room ID + Copy + Settings */}
         <div
-          class="studio-island pointer-events-auto flex min-w-0 shrink items-center gap-1.5 rounded-xl px-2.5 py-1 sm:gap-2 sm:px-3"
-          style={{ 'min-height': '40px', 'max-width': '52vw' }}
+          class="studio-island pointer-events-auto flex min-w-0 shrink items-center gap-1 rounded-xl px-2 py-1 sm:gap-1.5 sm:px-2.5"
+          style={{ 'min-height': '40px', 'max-width': '55vw' }}
         >
-          <span
-            class={statusMeta().pulse ? 'status-pulse-rose' : ''}
-            style={{
-              width: '8px',
-              height: '8px',
-              'border-radius': '9999px',
-              'background-color': statusMeta().dotColor,
-              display: 'inline-block',
-              'flex-shrink': '0',
-            }}
-            aria-hidden="true"
-          />
-          <span class="hidden sm:inline whitespace-nowrap text-[12px] font-medium">
-            {statusMeta().label}
-          </span>
-          <span class="inline sm:hidden whitespace-nowrap text-[11px] font-medium">
-            {statusMeta().shortLabel}
-          </span>
+          <button
+            type="button"
+            class="flex items-center gap-1.5 bg-transparent border-0 p-0.5 cursor-pointer"
+            style={{ color: 'var(--text-primary)' }}
+            onClick={openSettings}
+            title="Tap to inspect connection status and test network"
+          >
+            <span
+              class={statusMeta().pulse ? 'status-pulse-rose' : ''}
+              style={{
+                width: '8px',
+                height: '8px',
+                'border-radius': '9999px',
+                'background-color': statusMeta().dotColor,
+                display: 'inline-block',
+                'flex-shrink': '0',
+              }}
+              aria-hidden="true"
+            />
+            <span class="hidden sm:inline whitespace-nowrap text-[12px] font-medium">
+              {statusMeta().label}
+            </span>
+            <span class="inline sm:hidden whitespace-nowrap text-[11px] font-medium">
+              {statusMeta().shortLabel}
+            </span>
+          </button>
 
-          <Show when={props.rttMs() !== null && props.networkHealth() !== 'offline'}>
+          <Show when={props.rttMs() !== null && props.peerCount() > 0}>
             <span
               class="studio-mono hidden md:inline text-[11px]"
               style={{ color: 'var(--text-muted)' }}
@@ -199,46 +263,67 @@ export function TopHeader(props: TopHeaderProps) {
             </span>
           </Show>
 
+          {/* Instant One-Tap Reconnect / Refresh Signal Button */}
+          <button
+            type="button"
+            class="studio-btn h-6 w-6 sm:h-7 sm:w-7"
+            onClick={handleQuickReconnect}
+            title="Reconnect P2P room and refresh peer signal"
+            aria-label="Reconnect P2P room"
+          >
+            <RefreshCw
+              size={13}
+              strokeWidth={1.75}
+              style={{
+                transform:
+                  reconnectingSpin() || props.networkHealth() === 'reconnecting'
+                    ? 'rotate(360deg)'
+                    : 'none',
+                transition: 'transform 700ms ease',
+              }}
+            />
+          </button>
+
           <div class="studio-divider" />
 
           <button
             type="button"
             class="studio-mono min-w-0 truncate text-left text-[11px] sm:text-[12px] font-medium cursor-pointer bg-transparent border-0 p-0"
-            style={{ color: 'var(--text-primary)', 'max-width': '92px' }}
+            style={{ color: 'var(--text-primary)', 'max-width': '76px' }}
             onClick={openSettings}
-            title="Tap to change Room ID or open Room Settings"
+            title="Tap to open Room Settings and Connectivity Test"
           >
             {props.roomId()}
           </button>
 
           <button
             type="button"
-            class="studio-btn h-7 w-7"
+            class="studio-btn h-6 w-6 sm:h-7 sm:w-7"
             onClick={handleCopyInviteLink}
-            title={copied() ? 'Invite link copied' : 'Copy one-time room invite link'}
+            title={copied() ? 'Invite link copied' : 'Copy room invite link'}
             aria-label="Copy room invite link"
           >
             <Show
               when={copied()}
-              fallback={<Copy size={14} strokeWidth={1.75} />}
+              fallback={<Copy size={13} strokeWidth={1.75} />}
             >
-              <Check size={14} strokeWidth={1.75} style={{ color: '#10B981' }} />
+              <Check size={13} strokeWidth={1.75} style={{ color: '#10B981' }} />
             </Show>
           </button>
 
           <button
             type="button"
-            class="studio-btn h-7 w-7"
+            class="studio-btn h-6 w-6 sm:h-7 sm:w-7"
             data-active={settingsOpen()}
             onClick={openSettings}
-            title="Room Settings and Install App"
+            title="Settings, Test Connection and Reconnect Options"
             aria-label="Room Settings"
           >
             <Settings size={14} strokeWidth={1.75} />
           </button>
         </div>
 
-        {/* Right Island: Pages + Fullscreen + Theme + Quick Install */}
+        {/* Right Island: Pages + Fullscreen + Theme + Install */}
         <div
           class="studio-island pointer-events-auto flex shrink-0 items-center gap-0.5 sm:gap-1 rounded-xl px-1.5 py-1 sm:px-2"
           style={{ 'min-height': '40px' }}
@@ -246,7 +331,7 @@ export function TopHeader(props: TopHeaderProps) {
           <Show when={props.canInstallPwa()}>
             <button
               type="button"
-              class="studio-btn h-7 gap-1 px-2 text-[11px] font-semibold"
+              class="studio-btn h-7 gap-1 px-1.5 sm:px-2 text-[11px] font-semibold"
               style={{ color: 'var(--accent-local)' }}
               onClick={props.onInstallPwa}
               title="Install Studio as Fullscreen App"
@@ -260,7 +345,7 @@ export function TopHeader(props: TopHeaderProps) {
 
           <button
             type="button"
-            class="studio-btn h-7 w-7"
+            class="studio-btn h-7 w-6 sm:w-7"
             disabled={props.pageIndex() <= 0}
             onClick={props.onPrevPage}
             title="Previous page"
@@ -269,14 +354,14 @@ export function TopHeader(props: TopHeaderProps) {
             <ChevronLeft size={15} strokeWidth={1.75} />
           </button>
 
-          <span class="studio-mono px-1 text-[11px] sm:text-[12px] font-medium whitespace-nowrap">
+          <span class="studio-mono px-0.5 sm:px-1 text-[11px] sm:text-[12px] font-medium whitespace-nowrap">
             <span class="hidden sm:inline">Page </span>
             {props.pageIndex() + 1}/{props.totalPages()}
           </span>
 
           <button
             type="button"
-            class="studio-btn h-7 w-7"
+            class="studio-btn h-7 w-6 sm:w-7"
             disabled={props.pageIndex() >= props.totalPages() - 1}
             onClick={props.onNextPage}
             title="Next page"
@@ -287,7 +372,7 @@ export function TopHeader(props: TopHeaderProps) {
 
           <button
             type="button"
-            class="studio-btn h-7 w-7"
+            class="studio-btn h-7 w-6 sm:w-7"
             onClick={props.onAddPage}
             title="New infinite page"
             aria-label="New infinite page"
@@ -310,13 +395,9 @@ export function TopHeader(props: TopHeaderProps) {
 
           <button
             type="button"
-            class="studio-btn h-7 w-7"
+            class="studio-btn h-7 w-6 sm:w-7"
             onClick={handleToggleFullscreen}
-            title={
-              isFullscreen()
-                ? 'Exit fullscreen'
-                : 'Fullscreen mode (hides Android bottom bar)'
-            }
+            title="Fullscreen mode (hides Android bottom bar)"
             aria-label="Toggle fullscreen"
           >
             <Show
@@ -329,7 +410,7 @@ export function TopHeader(props: TopHeaderProps) {
 
           <button
             type="button"
-            class="studio-btn h-7 w-7"
+            class="studio-btn h-7 w-6 sm:w-7"
             onClick={props.onToggleTheme}
             title="Toggle light or dark theme"
             aria-label="Toggle theme"
@@ -344,10 +425,10 @@ export function TopHeader(props: TopHeaderProps) {
         </div>
       </header>
 
-      {/* Room Pairing, Share Link & PWA Install Settings Modal/Popover */}
+      {/* Settings, Connectivity Test & Reconnect Control Center */}
       <Show when={settingsOpen()}>
         <div
-          class="fixed inset-0 z-40 flex items-start justify-start bg-black/20 p-3 pt-14"
+          class="fixed inset-0 z-40 flex items-start justify-start overflow-y-auto bg-black/25 p-3 pt-14"
           onPointerDown={() => setSettingsOpen(false)}
         >
           <div
@@ -356,7 +437,7 @@ export function TopHeader(props: TopHeaderProps) {
           >
             <div class="mb-3 flex items-center justify-between">
               <span class="text-[13px] font-semibold">
-                Room Pairing & Studio Settings
+                Connection, Room & App Controls
               </span>
               <button
                 type="button"
@@ -368,13 +449,176 @@ export function TopHeader(props: TopHeaderProps) {
               </button>
             </div>
 
+            {/* Live Connection Status & Reconnect / Diagnostics Section */}
+            <div
+              class="mb-3.5 rounded-xl p-3"
+              style={{
+                'background-color': 'var(--bg-canvas)',
+                border: 'var(--border-hairline)',
+              }}
+            >
+              <div class="mb-2 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <Radio
+                    size={14}
+                    strokeWidth={1.75}
+                    style={{ color: statusMeta().dotColor }}
+                  />
+                  <span class="text-[12px] font-semibold">
+                    {props.peerCount() > 0
+                      ? `Peer Connected (${props.rttMs() ?? '--'} ms)`
+                      : props.openRelayCount() > 0
+                      ? `Signaling Ready (${props.openRelayCount()} relays open)`
+                      : 'No Signaling Relays Connected'}
+                  </span>
+                </div>
+              </div>
+
+              <div
+                class="mb-2.5 text-[11px]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {props.peerCount() > 0
+                  ? 'Direct WebRTC P2P data channel is active and syncing live.'
+                  : props.openRelayCount() > 0
+                  ? 'Your device is online and listening on room #' +
+                    props.roomId() +
+                    '. Waiting for another person to open the same room link.'
+                  : 'Tap Reconnect Rooms or Test Connection to establish relay links.'}
+              </div>
+
+              {/* Action Buttons: Test Connection + Reconnect Rooms + Reload App */}
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  class="studio-btn h-8 flex-1 gap-1.5 px-2.5 text-[11px] font-semibold"
+                  style={{
+                    'background-color': 'var(--accent-local)',
+                    color: '#FFFFFF',
+                  }}
+                  disabled={testingConn()}
+                  onClick={handleRunTestConnection}
+                >
+                  <Activity size={13} strokeWidth={1.75} />
+                  <span>
+                    {testingConn() ? 'Testing...' : 'Test Connection'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  class="studio-btn h-8 gap-1.5 px-2.5 text-[11px] font-semibold"
+                  style={{ border: 'var(--border-hairline)' }}
+                  onClick={handleQuickReconnect}
+                >
+                  <RefreshCw size={13} strokeWidth={1.75} />
+                  <span>Reconnect Room</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="studio-btn h-8 gap-1 px-2.5 text-[11px]"
+                  style={{ border: 'var(--border-hairline)' }}
+                  onClick={handleHardReloadApp}
+                  title="Update PWA Service Worker and reload page"
+                >
+                  <RotateCw size={13} strokeWidth={1.75} />
+                  <span>Refresh App</span>
+                </button>
+              </div>
+
+              {/* Detailed Test Connection Diagnostic Report */}
+              <Show when={diagResult()}>
+                {(res) => (
+                  <div
+                    class="mt-2.5 flex flex-col gap-1.5 border-t pt-2.5 text-[11px]"
+                    style={{ 'border-color': 'var(--divider-color)' }}
+                  >
+                    <div class="flex items-center justify-between">
+                      <span>Internet Status</span>
+                      <span class="studio-mono flex items-center gap-1 font-semibold">
+                        <Show
+                          when={res().online}
+                          fallback={
+                            <>
+                              <CircleX
+                                size={12}
+                                strokeWidth={1.75}
+                                style={{ color: '#F43F5E' }}
+                              />
+                              <span>Offline</span>
+                            </>
+                          }
+                        >
+                          <CircleCheck
+                            size={12}
+                            strokeWidth={1.75}
+                            style={{ color: '#10B981' }}
+                          />
+                          <span>Online</span>
+                        </Show>
+                      </span>
+                    </div>
+
+                    <div class="flex items-center justify-between">
+                      <span>WebRTC STUN NAT Traversal</span>
+                      <span class="studio-mono flex items-center gap-1 font-semibold">
+                        <Show
+                          when={res().stunCandidateOk}
+                          fallback={
+                            <>
+                              <CircleX
+                                size={12}
+                                strokeWidth={1.75}
+                                style={{ color: '#F59E0B' }}
+                              />
+                              <span>Restricted</span>
+                            </>
+                          }
+                        >
+                          <CircleCheck
+                            size={12}
+                            strokeWidth={1.75}
+                            style={{ color: '#10B981' }}
+                          />
+                          <span>
+                            OK ({res().stunLatencyMs ?? '--'}ms)
+                          </span>
+                        </Show>
+                      </span>
+                    </div>
+
+                    <For each={res().relays}>
+                      {(r) => (
+                        <div class="flex items-center justify-between">
+                          <span class="capitalize">{r.strategy} Relays</span>
+                          <span class="studio-mono font-medium">
+                            {r.connectedCount} / {r.totalCount} connected
+                          </span>
+                        </div>
+                      )}
+                    </For>
+
+                    <div class="flex items-center justify-between">
+                      <span>Peers in Room #{props.roomId()}</span>
+                      <span class="studio-mono font-semibold">
+                        {res().activePeers > 0
+                          ? `${res().activePeers} connected (${res().peerRttMs ?? '--'}ms)`
+                          : '0 peers (waiting for friend)'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </Show>
+            </div>
+
             {/* One-Time Persistent Invite Link */}
             <div class="mb-3.5">
               <div
                 class="mb-1.5 text-[11px]"
                 style={{ color: 'var(--text-muted)' }}
               >
-                One-Time Share Link (auto-reconnects forever on Web & PWA)
+                One-Time Share Link (auto-reconnects on Web & PWA)
               </div>
               <div class="flex items-center gap-1.5">
                 <input
@@ -438,7 +682,7 @@ export function TopHeader(props: TopHeaderProps) {
             </form>
 
             {/* Fullscreen & Install PWA Controls */}
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               <button
                 type="button"
                 class="studio-btn h-8 gap-1.5 px-2.5 text-[12px]"

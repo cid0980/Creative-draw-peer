@@ -59,7 +59,29 @@ export type InkColorKey = 'ink' | 'cobalt' | 'terracotta' | 'forest';
 
 export type StrokeWeight = 'fine' | 'bold';
 
-export type NetworkHealth = 'connected' | 'weak' | 'reconnecting' | 'offline';
+export type NetworkHealth =
+  | 'connected'
+  | 'weak'
+  | 'waiting'
+  | 'reconnecting'
+  | 'offline';
+
+export interface RelayHealthDetail {
+  strategy: 'nostr' | 'torrent' | 'mqtt';
+  connectedCount: number;
+  totalCount: number;
+}
+
+export interface ConnectionDiagnosticsResult {
+  online: boolean;
+  relays: RelayHealthDetail[];
+  totalOpenRelays: number;
+  stunCandidateOk: boolean;
+  stunLatencyMs: number | null;
+  activePeers: number;
+  peerRttMs: number | null;
+  checkedAt: number;
+}
 
 export interface PageMeta {
   id: string;
