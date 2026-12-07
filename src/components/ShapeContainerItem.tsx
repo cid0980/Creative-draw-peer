@@ -1,5 +1,5 @@
 import { createEffect, createSignal, Show } from 'solid-js';
-import { GripHorizontal, PenLine, Trash2 } from 'lucide-solid';
+import { Check, GripHorizontal, PenLine, Trash2 } from 'lucide-solid';
 import { resolveInkColor, resolveStrokeWidth } from '../utils/geometry';
 import { StampSvg } from './StampSvg';
 import type { ShapeElement, ToolType } from '../types';
@@ -112,19 +112,21 @@ export function ShapeContainerItem(props: ShapeContainerItemProps) {
 
           <Show when={props.isSelected()}>
             <div
-              class="studio-island flex items-center justify-between gap-1 rounded-md px-1.5"
+              class="studio-island flex items-center justify-between gap-1 rounded-lg px-1.5"
               style={{
                 position: 'absolute',
-                top: '-38px',
+                top: '-40px',
                 left: '0px',
-                height: '28px',
-                'min-width': '104px',
+                height: '30px',
+                'min-width': '116px',
                 transform: `scale(${invScale()})`,
                 'transform-origin': 'bottom left',
                 cursor: 'grab',
-                'z-index': 10,
+                'z-index': 20,
+                'touch-action': 'none',
               }}
               onPointerDown={(e) => {
+                e.preventDefault();
                 e.stopPropagation();
                 props.onStartDrag(item().id, e);
               }}
@@ -137,25 +139,61 @@ export function ShapeContainerItem(props: ShapeContainerItemProps) {
                 <GripHorizontal size={15} strokeWidth={1.75} />
               </div>
               <div class="studio-divider" style={{ height: '14px' }} />
-              <button
-                type="button"
-                class="studio-btn h-6 w-6"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  props.onSelect(item().id, true);
-                  requestAnimationFrame(() => inputRef?.focus());
-                }}
-                title="Edit shape label"
-                aria-label="Edit shape label"
+              <Show
+                when={props.isEditing()}
+                fallback={
+                  <button
+                    type="button"
+                    class="studio-btn h-6 gap-1 px-1.5 text-[11px] font-semibold"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      props.onSelect(item().id, true);
+                      requestAnimationFrame(() => inputRef?.focus());
+                    }}
+                    title="Edit shape label"
+                    aria-label="Edit shape label"
+                  >
+                    <PenLine size={12} strokeWidth={1.75} />
+                    <span>Edit</span>
+                  </button>
+                }
               >
-                <PenLine size={13} strokeWidth={1.75} />
-              </button>
+                <button
+                  type="button"
+                  class="studio-btn h-6 gap-1 px-1.5 text-[11px] font-semibold"
+                  style={{
+                    'background-color': 'var(--accent-local)',
+                    color: '#FFFFFF',
+                  }}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    inputRef?.blur();
+                    props.onSelect(item().id, false);
+                  }}
+                  title="Finish editing shape label"
+                  aria-label="Done editing"
+                >
+                  <Check size={12} strokeWidth={2.25} />
+                  <span>Done</span>
+                </button>
+              </Show>
+              <div class="studio-divider" style={{ height: '14px' }} />
               <button
                 type="button"
                 class="studio-btn h-6 w-6"
                 style={{ color: '#E11D48' }}
-                onPointerDown={(e) => e.stopPropagation()}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   props.onDelete(item().id);
@@ -230,24 +268,38 @@ export function ShapeContainerItem(props: ShapeContainerItemProps) {
           <Show when={props.isSelected()}>
             <div
               onPointerDown={(e) => {
+                e.preventDefault();
                 e.stopPropagation();
                 props.onStartResize(item().id, e);
               }}
-              title="Resize shape"
+              title="Drag corner to resize shape"
               style={{
                 position: 'absolute',
-                right: '-9px',
-                bottom: '-9px',
-                width: '12px',
-                height: '12px',
-                'border-radius': '3px',
-                'background-color': 'var(--bg-canvas)',
-                border: '2px solid var(--accent-local)',
+                right: '-16px',
+                bottom: '-16px',
+                width: '32px',
+                height: '32px',
+                display: 'flex',
+                'align-items': 'center',
+                'justify-content': 'center',
                 cursor: 'nwse-resize',
                 transform: `scale(${invScale()})`,
-                'z-index': 10,
+                'z-index': 25,
+                'touch-action': 'none',
               }}
-            />
+            >
+              <span
+                style={{
+                  width: '14px',
+                  height: '14px',
+                  'border-radius': '4px',
+                  'background-color': 'var(--bg-canvas)',
+                  border: '2.5px solid var(--accent-local)',
+                  'box-shadow': '0 1px 4px rgba(0,0,0,0.2)',
+                  display: 'block',
+                }}
+              />
+            </div>
           </Show>
         </div>
       )}

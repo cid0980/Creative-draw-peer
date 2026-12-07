@@ -351,7 +351,19 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     window.setTimeout(adjustToVisibleArea, 260);
   };
 
+  const blurActiveTextElement = () => {
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT')) {
+      activeEl.blur();
+    }
+    if (editingId()) {
+      setEditingId(null);
+    }
+  };
+
   const startElementDrag = (id: string, e: PointerEvent) => {
+    e.preventDefault();
+    blurActiveTextElement();
     const el = props.workspace.elementsMap()[id];
     if (!el || (el.type !== 'shape' && el.type !== 'text')) return;
     const w = screenToWorld(e.clientX, e.clientY);
@@ -364,10 +376,16 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       origX: el.x,
       origY: el.y,
     };
-    rootRef?.setPointerCapture(e.pointerId);
+    try {
+      rootRef?.setPointerCapture(e.pointerId);
+    } catch {
+      // Fallback: window pointermove/up still tracks pointerId cleanly
+    }
   };
 
   const startElementResize = (id: string, e: PointerEvent) => {
+    e.preventDefault();
+    blurActiveTextElement();
     const el = props.workspace.elementsMap()[id];
     if (!el || (el.type !== 'shape' && el.type !== 'text')) return;
     const w = screenToWorld(e.clientX, e.clientY);
@@ -380,7 +398,11 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       origW: el.width,
       origH: el.height,
     };
-    rootRef?.setPointerCapture(e.pointerId);
+    try {
+      rootRef?.setPointerCapture(e.pointerId);
+    } catch {
+      // Fallback: window pointermove/up still tracks pointerId cleanly
+    }
   };
 
   const eraseAtPoint = (wx: number, wy: number) => {
@@ -1024,11 +1046,37 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       }
     };
 
+    const onGlobalPointerMove = (e: PointerEvent) => {
+      if (
+        (mode.kind === 'drag-element' || mode.kind === 'resize-element') &&
+        e.pointerId === mode.pointerId &&
+        e.target !== rootRef &&
+        !rootRef?.contains(e.target as Node | null)
+      ) {
+        handlePointerMove(e);
+      }
+    };
+
+    const onGlobalPointerUp = (e: PointerEvent) => {
+      if (
+        (mode.kind === 'drag-element' || mode.kind === 'resize-element') &&
+        e.pointerId === mode.pointerId
+      ) {
+        handlePointerUpOrCancel(e);
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('pointermove', onGlobalPointerMove);
+    window.addEventListener('pointerup', onGlobalPointerUp);
+    window.addEventListener('pointercancel', onGlobalPointerUp);
     onCleanup(() => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('pointermove', onGlobalPointerMove);
+      window.removeEventListener('pointerup', onGlobalPointerUp);
+      window.removeEventListener('pointercancel', onGlobalPointerUp);
     });
   });
 
