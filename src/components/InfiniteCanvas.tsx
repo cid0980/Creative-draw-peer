@@ -8,7 +8,7 @@ import {
   Show,
 } from 'solid-js';
 import { nanoid } from 'nanoid';
-import { Trash2 } from 'lucide-solid';
+import { Check, Trash2, X } from 'lucide-solid';
 import {
   buildConnectorGeometry,
   buildFreehandPath,
@@ -71,6 +71,14 @@ interface DraftConnector {
   endAnchor: ConnectorAnchor | null;
 }
 
+interface LiveRecognitionPreview {
+  kind: 'smart-math' | 'smart-text';
+  primaryText: string;
+  altText: string | null;
+  solved: boolean;
+  box: { minX: number; minY: number; maxX: number; maxY: number; centerX: number; centerY: number };
+}
+
 export function InfiniteCanvas(props: InfiniteCanvasProps) {
   let rootRef: HTMLDivElement | undefined;
 
@@ -83,13 +91,14 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
   const [hoverSnapPoint, setHoverSnapPoint] = createSignal<{ x: number; y: number } | null>(
     null
   );
+  const [livePreview, setLivePreview] = createSignal<LiveRecognitionPreview | null>(null);
 
   const [spacePressed, setSpacePressed] = createSignal(false);
 
   // Track pointer movement timestamp to detect "hold-to-snap" (~320ms pause at stroke end)
   let lastPointerMoveTs = 0;
 
-  // Smart-Math & Smart-Text multi-stroke grouping buffer (commits after idle pause)
+  // Smart-Math & Smart-Text multi-stroke grouping buffer with Live Preview Pill
   let pendingRecognitionStrokes: Array<{ id: string; points: StrokePoint[] }> = [];
   let pendingRecognitionKind: 'smart-math' | 'smart-text' | null = null;
   let recognitionCommitTimer: number | null = null;
@@ -101,8 +110,56 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     }
   };
 
-  const flushPendingRecognitionStrokes = () => {
+  const recomputeLiveRecognitionPreview = () => {
+    const existingMap = props.workspace.elementsMap();
+    const stillPresent = pendingRecognitionStrokes.filter((item) => existingMap[item.id]);
+    if (stillPresent.length === 0 || !pendingRecognitionKind) {
+      setLivePreview(null);
+      return;
+    }
+
+    if (pendingRecognitionKind === 'smart-math') {
+      const res = recognizeHandwrittenMathOrDigits(stillPresent.map((s) => s.points));
+      if (!res || !res.fullText) {
+        setLivePreview(null);
+        return;
+      }
+      setLivePreview({
+        kind: 'smart-math',
+        primaryText: res.fullText,
+        altText: res.altFullText,
+        solved: res.solvedAnswer !== null,
+        box: res.box,
+      });
+      return;
+    }
+
+    if (pendingRecognitionKind === 'smart-text') {
+      const res = recognizeHandwrittenLetters(stillPresent.map((s) => s.points));
+      if (!res || !res.text) {
+        setLivePreview(null);
+        return;
+      }
+      setLivePreview({
+        kind: 'smart-text',
+        primaryText: res.text,
+        altText: res.altText,
+        solved: false,
+        box: res.box,
+      });
+    }
+  };
+
+  const keepPendingInkWithoutConverting = () => {
     clearPendingRecognitionTimer();
+    pendingRecognitionStrokes = [];
+    pendingRecognitionKind = null;
+    setLivePreview(null);
+  };
+
+  const flushPendingRecognitionStrokes = (overrideText?: string) => {
+    clearPendingRecognitionTimer();
+    setLivePreview(null);
     if (pendingRecognitionStrokes.length === 0 || !pendingRecognitionKind) return;
 
     const batchStrokes = [...pendingRecognitionStrokes];
@@ -118,12 +175,16 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       const recognized = recognizeHandwrittenMathOrDigits(
         stillPresent.map((s) => s.points)
       );
-      if (!recognized || !recognized.fullText) return;
+      const chosenText = overrideText ?? recognized?.fullText ?? '';
+      if (!recognized || !chosenText) return;
+
+      const hasSolvedAnswer =
+        recognized.solvedAnswer !== null || /=\s*-?[0-9]/.test(chosenText);
 
       props.workspace.deleteElementsBatch(stillPresent.map((s) => s.id));
       const textWidth = Math.max(
         120,
-        Math.min(480, recognized.fullText.length * 14 + 36)
+        Math.min(480, chosenText.length * 14 + 36)
       );
       const textEl: TextElement = {
         id: nanoid(10),
@@ -132,8 +193,8 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
         y: Math.round(recognized.box.centerY - 22),
         width: textWidth,
         height: 48,
-        text: recognized.fullText,
-        colorKey: recognized.solvedAnswer !== null ? 'cobalt' : props.activeColor(),
+        text: chosenText,
+        colorKey: hasSolvedAnswer ? 'cobalt' : props.activeColor(),
         weight: 'bold',
         createdAt: Date.now(),
       };
@@ -145,12 +206,13 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       const recognized = recognizeHandwrittenLetters(
         stillPresent.map((s) => s.points)
       );
-      if (!recognized || !recognized.text) return;
+      const chosenText = overrideText ?? recognized?.text ?? '';
+      if (!recognized || !chosenText) return;
 
       props.workspace.deleteElementsBatch(stillPresent.map((s) => s.id));
       const textWidth = Math.max(
         120,
-        Math.min(520, recognized.text.length * 13 + 40)
+        Math.min(520, chosenText.length * 13 + 40)
       );
       const textEl: TextElement = {
         id: nanoid(10),
@@ -159,7 +221,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
         y: Math.round(recognized.box.centerY - 22),
         width: textWidth,
         height: 48,
-        text: recognized.text,
+        text: chosenText,
         colorKey: props.activeColor(),
         weight: props.activeWeight(),
         createdAt: Date.now(),
@@ -405,8 +467,9 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
           pendingRecognitionStrokes.flatMap((s) => s.points)
         );
         const farVertically =
-          Math.abs(world.y - prevBox.centerY) > Math.max(95, prevBox.height * 1.9);
-        const farLeft = world.x < prevBox.minX - 65;
+          Math.abs(world.y - prevBox.centerY) >
+          Math.max(pm === 'smart-math' ? 145 : 100, prevBox.height * 2.4);
+        const farLeft = world.x < prevBox.minX - 85;
         if (farVertically || farLeft) {
           flushPendingRecognitionStrokes();
         }
@@ -783,16 +846,17 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       };
       props.workspace.upsertElement(inkEl);
 
-      // 3. If in Smart-Math or Smart-Text Handwriting mode, buffer stroke and recognize after pause
+      // 3. If in Smart-Math or Smart-Text Handwriting mode, buffer stroke, update Live Preview Pill, and schedule calm auto-apply
       if (currentPenMode === 'smart-math' || currentPenMode === 'smart-text') {
         pendingRecognitionKind = currentPenMode;
         pendingRecognitionStrokes.push({ id: strokeId, points: pts });
+        recomputeLiveRecognitionPreview();
         clearPendingRecognitionTimer();
         recognitionCommitTimer = window.setTimeout(
           () => {
             flushPendingRecognitionStrokes();
           },
-          currentPenMode === 'smart-text' ? 1250 : 1150
+          currentPenMode === 'smart-text' ? 2400 : 2300
         );
       }
 
@@ -1304,6 +1368,84 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
             />
           )}
         </For>
+
+        {/* Live Floating Handwriting Recognition Preview Pill */}
+        <Show when={livePreview()}>
+          {(preview) => (
+            <div
+              class="studio-island pointer-events-auto absolute flex items-center gap-1.5 rounded-full px-2.5 py-1 shadow-lg"
+              style={{
+                transform: `translate3d(${Math.round(
+                  preview().box.minX
+                )}px, ${Math.round(preview().box.minY - 12)}px, 0) scale(${Math.min(
+                  1.35,
+                  Math.max(0.72, 1 / props.workspace.camera.zoom)
+                )})`,
+                'transform-origin': 'bottom left',
+                'z-index': '45',
+                border: preview().solved
+                  ? '1px solid rgba(37, 99, 235, 0.45)'
+                  : '1px solid var(--border-hairline)',
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              {/* Primary Candidate - One-Tap Apply */}
+              <button
+                type="button"
+                class="flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-semibold transition-colors"
+                style={{
+                  background: 'var(--cobalt-accent)',
+                  color: '#FFFFFF',
+                  'font-family':
+                    preview().kind === 'smart-math'
+                      ? "'JetBrains Mono', monospace"
+                      : "'Plus Jakarta Sans', sans-serif",
+                }}
+                onClick={() => flushPendingRecognitionStrokes(preview().primaryText)}
+                title="Apply recognized text now"
+              >
+                <Check size={12} strokeWidth={2.25} />
+                <span class="max-w-[220px] truncate">{preview().primaryText}</span>
+              </button>
+
+              {/* Top-2 Alternative Candidate (when available) */}
+              <Show when={preview().altText}>
+                {(alt) => (
+                  <button
+                    type="button"
+                    class="rounded-full px-2 py-0.5 text-xs font-medium transition-colors"
+                    style={{
+                      background: 'var(--btn-hover-bg)',
+                      color: 'var(--ink-primary)',
+                      border: '1px solid var(--border-hairline)',
+                      'font-family':
+                        preview().kind === 'smart-math'
+                          ? "'JetBrains Mono', monospace"
+                          : "'Plus Jakarta Sans', sans-serif",
+                    }}
+                    onClick={() => flushPendingRecognitionStrokes(alt())}
+                    title="Use second-best match instead"
+                  >
+                    <span class="opacity-60">or </span>
+                    <span class="max-w-[160px] truncate">{alt()}</span>
+                  </button>
+                )}
+              </Show>
+
+              {/* Keep Raw Ink without Converting */}
+              <button
+                type="button"
+                class="studio-btn h-5 w-5 rounded-full"
+                style={{ color: 'var(--ink-secondary)' }}
+                onClick={keepPendingInkWithoutConverting}
+                title="Keep raw ink strokes"
+                aria-label="Keep raw ink strokes"
+              >
+                <X size={12} strokeWidth={2} />
+              </button>
+            </div>
+          )}
+        </Show>
 
         {/* Delete Button for selected Ink Stroke or Connector */}
         <Show when={selectedVectorDeletePos()}>

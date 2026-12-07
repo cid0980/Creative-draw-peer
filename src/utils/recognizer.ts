@@ -1,4 +1,10 @@
 import type { ShapeVariant, StrokePoint } from '../types';
+import {
+  getLoadedHandwritingModels,
+  rasterizeStrokesTo28x28,
+  runNeuralClassifier,
+} from './neuralModel';
+import { refineWordWithLexicon } from './lexicon';
 
 export interface BoundingBox {
   minX: number;
@@ -1055,6 +1061,33 @@ export function segmentStrokesIntoSymbols(
       prev.strokes[0][prev.strokes[0].length - 1].y <
         prev.box.minY + prev.box.height * 0.35;
 
+    // Prevent horizontal fraction bars from merging with vertically separated numerator/denominator digits!
+    const overlapY =
+      Math.min(prev.box.maxY, current.box.maxY) -
+      Math.max(prev.box.minY, current.box.minY);
+    const prevIsWideBar =
+      mode === 'math' &&
+      prev.strokes.length === 1 &&
+      prev.box.width > Math.max(refHeight * 0.65, prev.box.height * 2.8);
+    const currentIsWideBar =
+      mode === 'math' &&
+      current.strokes.length === 1 &&
+      current.box.width > Math.max(refHeight * 0.65, current.box.height * 2.8);
+    const verticallySeparatedInMath =
+      mode === 'math' &&
+      overlapY < -Math.min(prev.box.height, current.box.height) * 0.15 &&
+      // Still allow '=' (two horizontal bars) and '÷' (bar + two small dots) to merge!
+      !(
+        prev.box.width > prev.box.height * 2.0 &&
+        current.box.width > current.box.height * 2.0 &&
+        Math.abs(prev.box.width - current.box.width) < Math.max(prev.box.width, current.box.width) * 0.45 &&
+        Math.abs(current.box.centerY - prev.box.centerY) < refHeight * 0.55
+      ) &&
+      !(
+        (prev.box.width < refHeight * 0.32 && prev.box.height < refHeight * 0.32) ||
+        (current.box.width < refHeight * 0.32 && current.box.height < refHeight * 0.32)
+      );
+
     // Merge 'H' right vertical bar when crossbar is already attached to left bar,
     // OR when current is a horizontal crossbar bridging prev!
     const currentIsHorizontalBridge =
@@ -1074,6 +1107,16 @@ export function segmentStrokesIntoSymbols(
 
     const shouldMerge =
       !prevLooksLikeRadical &&
+      !verticallySeparatedInMath &&
+      !(
+        (prevIsWideBar || currentIsWideBar) &&
+        overlapY < -2 &&
+        !(
+          prev.box.width > prev.box.height * 2.0 &&
+          current.box.width > current.box.height * 2.0 &&
+          Math.abs(current.box.centerY - prev.box.centerY) < refHeight * 0.5
+        )
+      ) &&
       (overlapX > minWidth * 0.34 ||
         centerDx < refHeight * 0.28 ||
         currentIsHorizontalBridge ||
@@ -1115,19 +1158,25 @@ export function segmentStrokesIntoSymbols(
   return merged;
 }
 
-export function classifyMathSymbolCluster(
+export interface SymbolCandidate {
+  ch: string;
+  score: number;
+}
+
+export function classifyMathSymbolCandidates(
   cluster: StrokeCluster,
   refHeight: number
-): string {
+): SymbolCandidate[] {
   const { strokes, box } = cluster;
   const aspect = box.width / Math.max(1, box.height);
 
+  // 1. Deterministic structural checks for unmistakable symbols
   if (
     strokes.length === 1 &&
     box.width < refHeight * 0.3 &&
     box.height < refHeight * 0.3
   ) {
-    return '.';
+    return [{ ch: '.', score: 0.99 }];
   }
 
   if (strokes.length === 2) {
@@ -1136,7 +1185,7 @@ export function classifyMathSymbolCluster(
     const bothHoriz =
       b0.width > b0.height * 2.0 && b1.width > b1.height * 2.0;
     if (bothHoriz) {
-      return '=';
+      return [{ ch: '=', score: 0.99 }];
     }
 
     const s0 = strokes[0];
@@ -1152,14 +1201,32 @@ export function classifyMathSymbolCluster(
         Math.PI
     );
 
-    const isAxisAligned = (a: number) =>
-      a < 25 || a > 155 || (a > 65 && a < 115);
-    const isDiagonal = (a: number) =>
-      (a >= 25 && a <= 65) || (a >= 115 && a <= 155);
+    const isHorizLine = (pts: StrokePoint[], a: number) =>
+      (a < 25 || a > 155) &&
+      Math.hypot(
+        pts[pts.length - 1].x - pts[0].x,
+        pts[pts.length - 1].y - pts[0].y
+      ) >
+        getPathLength(pts) * 0.82;
+    const isVertLine = (pts: StrokePoint[], a: number) =>
+      a > 65 &&
+      a < 115 &&
+      Math.hypot(
+        pts[pts.length - 1].x - pts[0].x,
+        pts[pts.length - 1].y - pts[0].y
+      ) >
+        getPathLength(pts) * 0.82;
+    const isStraightDiagonal = (pts: StrokePoint[], a: number) =>
+      ((a >= 25 && a <= 65) || (a >= 115 && a <= 155)) &&
+      Math.hypot(
+        pts[pts.length - 1].x - pts[0].x,
+        pts[pts.length - 1].y - pts[0].y
+      ) >
+        getPathLength(pts) * 0.82;
 
     if (
-      isAxisAligned(ang0) &&
-      isAxisAligned(ang1) &&
+      ((isHorizLine(s0, ang0) && isVertLine(s1, ang1)) ||
+        (isVertLine(s0, ang0) && isHorizLine(s1, ang1))) &&
       b0.width + b1.width > refHeight * 0.5
     ) {
       const c0x = (b0.minX + b0.maxX) / 2;
@@ -1170,12 +1237,18 @@ export function classifyMathSymbolCluster(
         Math.abs(c0x - c1x) < box.width * 0.32 &&
         Math.abs(c0y - c1y) < box.height * 0.32
       ) {
-        return '+';
+        return [
+          { ch: '+', score: 0.96 },
+          { ch: '*', score: 0.04 },
+        ];
       }
     }
 
-    if (isDiagonal(ang0) && isDiagonal(ang1)) {
-      return '*';
+    if (isStraightDiagonal(s0, ang0) && isStraightDiagonal(s1, ang1)) {
+      return [
+        { ch: '*', score: 0.96 },
+        { ch: '+', score: 0.04 },
+      ];
     }
   }
 
@@ -1186,7 +1259,7 @@ export function classifyMathSymbolCluster(
       (b) => b.width < refHeight * 0.35 && b.height < refHeight * 0.35
     );
     if (horizBars.length === 1 && dots.length === 2) {
-      return '/';
+      return [{ ch: '/', score: 0.99 }];
     }
   }
 
@@ -1199,90 +1272,105 @@ export function classifyMathSymbolCluster(
     const straightness = directDist / Math.max(1, pathLen);
 
     if (aspect > 2.4 && straightness > 0.82) {
-      return '-';
+      return [{ ch: '-', score: 0.98 }];
     }
 
-    if (aspect < 0.36 && straightness > 0.78) {
-      return '1';
+    if (aspect < 0.32 && straightness > 0.82) {
+      return [
+        { ch: '1', score: 0.97 },
+        { ch: '/', score: 0.03 },
+      ];
     }
 
-    if (straightness > 0.88 && aspect >= 0.36 && aspect <= 1.15) {
-      const dx = last.x - first.x;
-      const dy = last.y - first.y;
-      if ((dx < -box.width * 0.35 && dy > 0) || (dx > box.width * 0.35 && dy < 0)) {
-        return '/';
-      }
-      if (Math.abs(dx) < box.height * 0.32) {
-        return '1';
-      }
-    }
-
+    // Radical √ check
     if (
-      pts.length >= 6 &&
-      last.x > box.minX + box.width * 0.75 &&
-      last.y < box.minY + box.height * 0.32 &&
-      first.x < box.minX + box.width * 0.35 &&
-      first.y > box.minY + box.height * 0.3
+      pts.length >= 5 &&
+      last.x > box.minX + box.width * 0.72 &&
+      last.y < box.minY + box.height * 0.34 &&
+      first.x < box.minX + box.width * 0.36 &&
+      first.y > box.minY + box.height * 0.28
     ) {
       const hasBottomDip = pts.some(
         (p) =>
-          p.x < box.minX + box.width * 0.55 && p.y > box.minY + box.height * 0.72
+          p.x < box.minX + box.width * 0.58 && p.y > box.minY + box.height * 0.7
       );
       if (hasBottomDip) {
-        return 'sqrt(';
-      }
-    }
-
-    const closeDist = Math.hypot(last.x - first.x, last.y - first.y);
-    const diag = Math.hypot(box.width, box.height);
-    if (closeDist < diag * 0.24 && aspect > 0.45 && aspect < 1.25) {
-      const midHits = pts.filter(
-        (p) =>
-          Math.abs(p.x - box.centerX) < box.width * 0.2 &&
-          Math.abs(p.y - box.centerY) < box.height * 0.18
-      );
-      if (midHits.length === 0) {
-        return '0';
+        return [{ ch: 'sqrt(', score: 0.97 }];
       }
     }
   }
 
+  // 2. Hybrid Neural + Point-Cloud Ensemble!
+  const scoreMap = new Map<string, number>();
+
+  // Point-cloud template scores converted via softmax
   const norm = normalizeGlyphCloud(strokes);
-  let bestSymbol = '1';
-  let bestScore = Infinity;
-
+  const tplBestBySym = new Map<string, number>();
   for (const tpl of MATH_TEMPLATES) {
-    let score = cloudDistance(norm, tpl.norm);
-    if (tpl.strokeCount !== strokes.length) {
-      score += 0.045;
-    }
-    if (score < bestScore) {
-      bestScore = score;
-      bestSymbol = tpl.symbol;
+    let dist = cloudDistance(norm, tpl.norm);
+    if (tpl.strokeCount !== strokes.length) dist += 0.045;
+    const prev = tplBestBySym.get(tpl.symbol);
+    if (prev === undefined || dist < prev) {
+      tplBestBySym.set(tpl.symbol, dist);
     }
   }
 
-  return bestSymbol;
+  let tplExpSum = 0;
+  const tplProbs = new Map<string, number>();
+  tplBestBySym.forEach((dist, sym) => {
+    const p = Math.exp(-dist * 9.0);
+    tplProbs.set(sym, p);
+    tplExpSum += p;
+  });
+
+  const models = getLoadedHandwritingModels();
+  if (models) {
+    const img28 = rasterizeStrokesTo28x28(strokes);
+    const nnPreds = runNeuralClassifier(models.math, img28, 6);
+    for (const pred of nnPreds) {
+      const mapped = pred.symbol === 'sqrt' ? 'sqrt(' : pred.symbol;
+      // 72% Neural Network weight + 28% Geometric Point-Cloud weight
+      scoreMap.set(mapped, (scoreMap.get(mapped) ?? 0) + pred.prob * 0.72);
+    }
+    tplProbs.forEach((p, sym) => {
+      scoreMap.set(sym, (scoreMap.get(sym) ?? 0) + (p / (tplExpSum || 1)) * 0.28);
+    });
+  } else {
+    tplProbs.forEach((p, sym) => {
+      scoreMap.set(sym, p / (tplExpSum || 1));
+    });
+  }
+
+  const ranked = Array.from(scoreMap.entries())
+    .map(([ch, score]) => ({ ch, score }))
+    .sort((a, b) => b.score - a.score);
+
+  return ranked.length > 0 ? ranked.slice(0, 3) : [{ ch: '1', score: 1 }];
 }
 
-export function classifyLetterSymbolCluster(
+export function classifyMathSymbolCluster(
+  cluster: StrokeCluster,
+  refHeight: number
+): string {
+  return classifyMathSymbolCandidates(cluster, refHeight)[0].ch;
+}
+
+export function classifyLetterSymbolCandidates(
   cluster: StrokeCluster,
   refHeight: number,
   baselineY: number
-): string {
+): SymbolCandidate[] {
   const { strokes, box } = cluster;
   const aspect = box.width / Math.max(1, box.height);
 
-  // 1. Small punctuation dot -> '.'
   if (
     strokes.length === 1 &&
     box.width < refHeight * 0.28 &&
     box.height < refHeight * 0.28
   ) {
-    return '.';
+    return [{ ch: '.', score: 0.99 }];
   }
 
-  // 2. Dotted letters: 'i', 'j', '!', '?'
   if (strokes.length === 2) {
     const b0 = getStrokeBounds(strokes[0]);
     const b1 = getStrokeBounds(strokes[1]);
@@ -1298,31 +1386,28 @@ export function classifyLetterSymbolCluster(
       const bodyStroke = strokes[dotIdx === 0 ? 1 : 0];
       const bodyBox = dotIdx === 0 ? b1 : b0;
 
-      // Dot ABOVE body -> 'i' or 'j'
       if (dotBox.centerY < bodyBox.minY + bodyBox.height * 0.25) {
-        // Check if body curves left at bottom -> 'j'
         const lastPt = bodyStroke[bodyStroke.length - 1];
         if (
           bodyBox.width > bodyBox.height * 0.35 &&
           lastPt.x < bodyBox.centerX
         ) {
-          return 'j';
+          return [{ ch: 'j', score: 0.96 }, { ch: 'i', score: 0.04 }];
         }
-        return 'i';
+        return [{ ch: 'i', score: 0.97 }, { ch: 'l', score: 0.03 }];
       }
 
-      // Dot BELOW body -> '!' or '?'
       if (dotBox.centerY > bodyBox.maxY - bodyBox.height * 0.15) {
-        return bodyBox.width > bodyBox.height * 0.42 ? '?' : '!';
+        return bodyBox.width > bodyBox.height * 0.42
+          ? [{ ch: '?', score: 0.97 }]
+          : [{ ch: '!', score: 0.97 }];
       }
     }
 
-    // Two horizontal bars -> '='
     if (b0.width > b0.height * 2.2 && b1.width > b1.height * 2.2) {
-      return '=';
+      return [{ ch: '=', score: 0.98 }];
     }
 
-    // Check 'T' vs 't' vs '+' for 1 vertical + 1 horizontal stroke
     const isVert0 = b0.height > b0.width * 2.2;
     const isVert1 = b1.height > b1.width * 2.2;
     const isHoriz0 = b0.width > b0.height * 2.2;
@@ -1332,14 +1417,12 @@ export function classifyLetterSymbolCluster(
       const vertBox = isVert0 ? b0 : b1;
       const horizBox = isHoriz0 ? b0 : b1;
       const relY = (horizBox.centerY - vertBox.minY) / Math.max(1, vertBox.height);
-      if (relY < 0.26) {
-        return 'T';
-      }
-      return 't';
+      return relY < 0.26
+        ? [{ ch: 'T', score: 0.95 }, { ch: 't', score: 0.05 }]
+        : [{ ch: 't', score: 0.94 }, { ch: 'f', score: 0.06 }];
     }
   }
 
-  // 3. Single-stroke vertical / horizontal primitives
   if (strokes.length === 1) {
     const pts = strokes[0];
     const first = pts[0];
@@ -1349,38 +1432,94 @@ export function classifyLetterSymbolCluster(
     const straightness = directDist / Math.max(1, pathLen);
 
     if (aspect > 2.5 && straightness > 0.84) {
-      return '-';
+      return [{ ch: '-', score: 0.98 }];
     }
 
     if (aspect < 0.28 && straightness > 0.84) {
-      return box.height > refHeight * 0.78 ? 'I' : 'l';
+      const tall = box.height > refHeight * 0.78;
+      return tall
+        ? [{ ch: 'I', score: 0.62 }, { ch: 'l', score: 0.38 }]
+        : [{ ch: 'l', score: 0.65 }, { ch: 'i', score: 0.35 }];
     }
   }
 
-  // 4. Match against A-Z, a-z, and 0-9 templates
+  // Hybrid Neural + Point-Cloud Ensemble for Letters!
+  const scoreMap = new Map<string, number>();
+
   const norm = normalizeGlyphCloud(strokes);
-  let bestSymbol = 'a';
-  let bestScore = Infinity;
-
+  const tplBestBySym = new Map<string, number>();
   for (const tpl of LETTER_TEMPLATES) {
-    let score = cloudDistance(norm, tpl.norm);
-    if (tpl.strokeCount !== strokes.length) {
-      score += 0.04;
-    }
-    if (score < bestScore) {
-      bestScore = score;
-      bestSymbol = tpl.symbol;
+    let dist = cloudDistance(norm, tpl.norm);
+    if (tpl.strokeCount !== strokes.length) dist += 0.04;
+    const prev = tplBestBySym.get(tpl.symbol);
+    if (prev === undefined || dist < prev) {
+      tplBestBySym.set(tpl.symbol, dist);
     }
   }
 
-  // Case refinement for bicameral letters whose uppercase & lowercase share identical geometry (C/c, O/o, S/s, U/u, V/v, W/w, X/x, Z/z, P/p, K/k)
-  const symmetricCaseLetters = new Set(['C', 'O', 'S', 'U', 'V', 'W', 'X', 'Z', 'P', 'K']);
-  if (symmetricCaseLetters.has(bestSymbol.toUpperCase())) {
-    const isTall = box.height >= refHeight * 0.82 && box.maxY <= baselineY + refHeight * 0.2;
-    bestSymbol = isTall ? bestSymbol.toUpperCase() : bestSymbol.toLowerCase();
+  let tplExpSum = 0;
+  const tplProbs = new Map<string, number>();
+  tplBestBySym.forEach((dist, sym) => {
+    const p = Math.exp(-dist * 9.0);
+    tplProbs.set(sym, p);
+    tplExpSum += p;
+  });
+
+  const models = getLoadedHandwritingModels();
+  if (models) {
+    const img28 = rasterizeStrokesTo28x28(strokes);
+    const nnPreds = runNeuralClassifier(models.letters, img28, 6);
+    for (const pred of nnPreds) {
+      scoreMap.set(pred.symbol, (scoreMap.get(pred.symbol) ?? 0) + pred.prob * 0.72);
+    }
+    tplProbs.forEach((p, sym) => {
+      scoreMap.set(sym, (scoreMap.get(sym) ?? 0) + (p / (tplExpSum || 1)) * 0.28);
+    });
+  } else {
+    tplProbs.forEach((p, sym) => {
+      scoreMap.set(sym, p / (tplExpSum || 1));
+    });
   }
 
-  return bestSymbol;
+  const symmetricCaseLetters = new Set([
+    'C', 'I', 'J', 'K', 'L', 'M', 'O', 'P', 'S', 'U', 'V', 'W', 'X', 'Y', 'Z',
+  ]);
+  const isTall =
+    box.height >= refHeight * 0.82 && box.maxY <= baselineY + refHeight * 0.22;
+
+  const ranked = Array.from(scoreMap.entries())
+    .map(([rawCh, score]) => {
+      let ch = rawCh;
+      if (symmetricCaseLetters.has(rawCh.toUpperCase())) {
+        if (rawCh.toUpperCase() === 'I' && !isTall) {
+          ch = 'l';
+        } else {
+          ch = isTall ? rawCh.toUpperCase() : rawCh.toLowerCase();
+        }
+      }
+      return { ch, score };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  // Deduplicate after case mapping
+  const deduped: SymbolCandidate[] = [];
+  const seen = new Set<string>();
+  for (const item of ranked) {
+    if (!seen.has(item.ch)) {
+      seen.add(item.ch);
+      deduped.push(item);
+    }
+  }
+
+  return deduped.length > 0 ? deduped.slice(0, 4) : [{ ch: 'a', score: 1 }];
+}
+
+export function classifyLetterSymbolCluster(
+  cluster: StrokeCluster,
+  refHeight: number,
+  baselineY: number
+): string {
+  return classifyLetterSymbolCandidates(cluster, refHeight, baselineY)[0].ch;
 }
 
 export function evaluateMathExpression(rawExpr: string): string | null {
@@ -1572,10 +1711,257 @@ export function evaluateMathExpression(rawExpr: string): string | null {
   }
 }
 
+interface AnnotatedMathCluster {
+  cluster: StrokeCluster;
+  candidates: SymbolCandidate[];
+}
+
+/**
+ * 2D Spatial Math Layout Parser!
+ * Handles:
+ *  - Extended Radical Roofs: `√` whose top horizontal bar stretches over inner clusters -> `sqrt(inner)`
+ *  - Horizontal Fraction Bars: `-` with clusters stacked above and below -> `(top)/(bottom)`
+ *  - Upper-Right Superscripts / Exponents: smaller digits placed clearly above-right of a base -> `base^exp`
+ */
+function parse2DMathLayout(
+  items: AnnotatedMathCluster[],
+  refHeight: number,
+  useAltIndex: number | null = null
+): string {
+  if (items.length === 0) return '';
+
+  // Work on left-to-right ordered copy
+  const ordered = [...items].sort((a, b) => a.cluster.box.minX - b.cluster.box.minX);
+  const consumed = new Set<number>();
+  let out = '';
+
+  const pickSym = (idx: number, globalIdx?: number): string => {
+    const cands = ordered[idx].candidates;
+    if (useAltIndex !== null && globalIdx === useAltIndex && cands.length > 1) {
+      return cands[1].ch;
+    }
+    return cands[0].ch;
+  };
+
+  for (let i = 0; i < ordered.length; i++) {
+    if (consumed.has(i)) continue;
+
+    const curr = ordered[i];
+    const box = curr.cluster.box;
+    const sym = pickSym(i, i);
+
+    // 1. Check Horizontal Fraction Bar: '-' with at least 1 cluster above AND 1 cluster below within its X span
+    if (sym === '-' && box.width > refHeight * 0.55) {
+      const above: AnnotatedMathCluster[] = [];
+      const below: AnnotatedMathCluster[] = [];
+      const aboveIdxs: number[] = [];
+      const belowIdxs: number[] = [];
+
+      for (let j = 0; j < ordered.length; j++) {
+        if (j === i || consumed.has(j)) continue;
+        const cb = ordered[j].cluster.box;
+        const withinX =
+          cb.centerX >= box.minX - refHeight * 0.25 &&
+          cb.centerX <= box.maxX + refHeight * 0.25;
+        if (!withinX) continue;
+
+        if (cb.maxY <= box.centerY + refHeight * 0.12 && cb.centerY < box.centerY) {
+          above.push(ordered[j]);
+          aboveIdxs.push(j);
+        } else if (cb.minY >= box.centerY - refHeight * 0.12 && cb.centerY > box.centerY) {
+          below.push(ordered[j]);
+          belowIdxs.push(j);
+        }
+      }
+
+      if (above.length > 0 && below.length > 0) {
+        consumed.add(i);
+        aboveIdxs.forEach((idx) => consumed.add(idx));
+        belowIdxs.forEach((idx) => consumed.add(idx));
+        const numExpr = parse2DMathLayout(above, refHeight * 0.85, null);
+        const denExpr = parse2DMathLayout(below, refHeight * 0.85, null);
+        out += `(${numExpr})/(${denExpr})`;
+        continue;
+      }
+    }
+
+    // Also handle case where numerator clusters came slightly BEFORE the fraction bar's minX in sort order!
+    // Look ahead for an unconsumed '-' bar spanning `curr`!
+    let hostBarIdx = -1;
+    for (let k = 0; k < ordered.length; k++) {
+      if (k === i || consumed.has(k)) continue;
+      const kb = ordered[k].cluster.box;
+      if (
+        ordered[k].candidates[0].ch === '-' &&
+        kb.width > refHeight * 0.55 &&
+        box.centerX >= kb.minX - refHeight * 0.25 &&
+        box.centerX <= kb.maxX + refHeight * 0.25 &&
+        (box.centerY < kb.centerY - refHeight * 0.12 ||
+          box.centerY > kb.centerY + refHeight * 0.12)
+      ) {
+        // Verify bar actually has both above and below
+        const hasAbove = ordered.some(
+          (o, idx) =>
+            idx !== k &&
+            !consumed.has(idx) &&
+            o.cluster.box.centerX >= kb.minX - refHeight * 0.25 &&
+            o.cluster.box.centerX <= kb.maxX + refHeight * 0.25 &&
+            o.cluster.box.centerY < kb.centerY - refHeight * 0.1
+        );
+        const hasBelow = ordered.some(
+          (o, idx) =>
+            idx !== k &&
+            !consumed.has(idx) &&
+            o.cluster.box.centerX >= kb.minX - refHeight * 0.25 &&
+            o.cluster.box.centerX <= kb.maxX + refHeight * 0.25 &&
+            o.cluster.box.centerY > kb.centerY + refHeight * 0.1
+        );
+        if (hasAbove && hasBelow) {
+          hostBarIdx = k;
+          break;
+        }
+      }
+    }
+
+    if (hostBarIdx !== -1) {
+      const kb = ordered[hostBarIdx].cluster.box;
+      const above: AnnotatedMathCluster[] = [];
+      const below: AnnotatedMathCluster[] = [];
+      consumed.add(hostBarIdx);
+      for (let j = 0; j < ordered.length; j++) {
+        if (j === hostBarIdx || consumed.has(j)) continue;
+        const cb = ordered[j].cluster.box;
+        if (
+          cb.centerX >= kb.minX - refHeight * 0.25 &&
+          cb.centerX <= kb.maxX + refHeight * 0.25
+        ) {
+          if (cb.centerY < kb.centerY) {
+            above.push(ordered[j]);
+            consumed.add(j);
+          } else {
+            below.push(ordered[j]);
+            consumed.add(j);
+          }
+        }
+      }
+      const numExpr = parse2DMathLayout(above, refHeight * 0.85, null);
+      const denExpr = parse2DMathLayout(below, refHeight * 0.85, null);
+      out += `(${numExpr})/(${denExpr})`;
+      continue;
+    }
+
+    // 2. Check Radical Roof (`sqrt(`): find any clusters tucked underneath its roof span [minX, maxX]
+    if (sym === 'sqrt(') {
+      consumed.add(i);
+      const under: AnnotatedMathCluster[] = [];
+      for (let j = i + 1; j < ordered.length; j++) {
+        if (consumed.has(j)) continue;
+        const cb = ordered[j].cluster.box;
+        if (
+          cb.centerX <= box.maxX + refHeight * 0.2 &&
+          cb.centerY >= box.minY &&
+          cb.minY <= box.maxY + refHeight * 0.15
+        ) {
+          under.push(ordered[j]);
+          consumed.add(j);
+        }
+      }
+      if (under.length > 0) {
+        const inner = parse2DMathLayout(under, refHeight * 0.88, null);
+        out += `sqrt(${inner})`;
+      } else {
+        // No extended roof: wrap the immediate next numeric operand until an operator or '='
+        const nextDigits: AnnotatedMathCluster[] = [];
+        for (let j = i + 1; j < ordered.length; j++) {
+          if (consumed.has(j)) continue;
+          const nextSym = ordered[j].candidates[0].ch;
+          if (/^[0-9.]$/.test(nextSym)) {
+            nextDigits.push(ordered[j]);
+            consumed.add(j);
+          } else {
+            break;
+          }
+        }
+        if (nextDigits.length > 0) {
+          out += `sqrt(${nextDigits.map((d) => d.candidates[0].ch).join('')})`;
+        } else {
+          out += 'sqrt(';
+        }
+      }
+      continue;
+    }
+
+    // 3. Normal base symbol + check for upper-right Superscript / Exponent!
+    consumed.add(i);
+    out += sym;
+
+    if (/^[0-9)]$/.test(sym)) {
+      const supClusters: AnnotatedMathCluster[] = [];
+      let anchorRightX = box.maxX;
+      for (let j = i + 1; j < ordered.length; j++) {
+        if (consumed.has(j)) continue;
+        const cb = ordered[j].cluster.box;
+        const cSym = ordered[j].candidates[0].ch;
+        const isSmallUpperRight =
+          /^[0-9]$/.test(cSym) &&
+          cb.height <= box.height * 0.72 &&
+          cb.centerY < box.minY + box.height * 0.36 &&
+          cb.maxY < box.minY + box.height * 0.65 &&
+          cb.minX >= box.centerX - box.width * 0.1 &&
+          cb.minX <= anchorRightX + refHeight * 0.55;
+        if (isSmallUpperRight) {
+          supClusters.push(ordered[j]);
+          consumed.add(j);
+          anchorRightX = cb.maxX;
+        } else if (cb.minX > anchorRightX + refHeight * 0.55) {
+          break;
+        }
+      }
+      if (supClusters.length > 0) {
+        const expStr = supClusters.map((s) => s.candidates[0].ch).join('');
+        out += `^${expStr}`;
+      }
+    }
+  }
+
+  // Auto-balance any unclosed parentheses before trailing '='
+  const hasTrailingEq = out.endsWith('=');
+  const core = hasTrailingEq ? out.slice(0, -1) : out;
+  const openCount = (core.match(/\(/g) || []).length;
+  const closeCount = (core.match(/\)/g) || []).length;
+  const balanced =
+    openCount > closeCount ? core + ')'.repeat(openCount - closeCount) : core;
+
+  return hasTrailingEq ? `${balanced}=` : balanced;
+}
+
+function formatPrettyMath(rawString: string): {
+  prettyExpr: string;
+  solved: string | null;
+  fullText: string;
+} {
+  const endsWithEquals = rawString.endsWith('=');
+  const solved = endsWithEquals ? evaluateMathExpression(rawString) : null;
+
+  const prettyExpr = rawString
+    .replace(/sqrt\(/g, '√(')
+    .replace(/\*/g, ' × ')
+    .replace(/\//g, ' ÷ ')
+    .replace(/\+/g, ' + ')
+    .replace(/(?<!^)-/g, ' - ')
+    .replace(/=/g, ' =')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const fullText = solved !== null ? `${prettyExpr} ${solved}` : prettyExpr;
+  return { prettyExpr, solved, fullText };
+}
+
 export interface HandwrittenMathResult {
   expressionText: string;
   solvedAnswer: string | null;
   fullText: string;
+  altFullText: string | null;
   box: BoundingBox;
 }
 
@@ -1596,40 +1982,55 @@ export function recognizeHandwrittenMathOrDigits(
       ? heights.reduce((a, b) => a + b, 0) / heights.length
       : totalBox.height;
 
-  const symbols = clusters.map((c) => classifyMathSymbolCluster(c, refHeight));
-  const rawString = symbols.join('');
+  const annotated: AnnotatedMathCluster[] = clusters.map((c) => ({
+    cluster: c,
+    candidates: classifyMathSymbolCandidates(c, refHeight),
+  }));
 
-  const endsWithEquals = rawString.endsWith('=');
-  const solved = endsWithEquals ? evaluateMathExpression(rawString) : null;
+  const rawPrimary = parse2DMathLayout(annotated, refHeight, null);
+  const primaryFormatted = formatPrettyMath(rawPrimary);
 
-  const prettyExpr = rawString
-    .replace(/sqrt\(/g, '√(')
-    .replace(/\*/g, ' × ')
-    .replace(/\//g, ' ÷ ')
-    .replace(/\+/g, ' + ')
-    .replace(/(?<!^)-/g, ' - ')
-    .replace(/=/g, ' =')
-    .replace(/\s+/g, ' ')
-    .trim();
+  // Find the most uncertain cluster (smallest margin between top-1 and top-2) for Top-2 alternative pill
+  let mostUncertainIdx = -1;
+  let smallestMargin = Infinity;
+  for (let i = 0; i < annotated.length; i++) {
+    const cands = annotated[i].candidates;
+    if (cands.length >= 2 && cands[1].score > 0.08) {
+      const margin = cands[0].score - cands[1].score;
+      if (margin < smallestMargin) {
+        smallestMargin = margin;
+        mostUncertainIdx = i;
+      }
+    }
+  }
 
-  const fullText = solved !== null ? `${prettyExpr} ${solved}` : prettyExpr;
+  let altFullText: string | null = null;
+  if (mostUncertainIdx !== -1) {
+    const rawAlt = parse2DMathLayout(annotated, refHeight, mostUncertainIdx);
+    const altFormatted = formatPrettyMath(rawAlt);
+    if (altFormatted.fullText !== primaryFormatted.fullText) {
+      altFullText = altFormatted.fullText;
+    }
+  }
 
   return {
-    expressionText: prettyExpr,
-    solvedAnswer: solved,
-    fullText,
+    expressionText: primaryFormatted.prettyExpr,
+    solvedAnswer: primaryFormatted.solved,
+    fullText: primaryFormatted.fullText,
+    altFullText,
     box: totalBox,
   };
 }
 
 export interface HandwrittenTextResult {
   text: string;
+  altText: string | null;
   box: BoundingBox;
 }
 
 /**
  * Recognizes handwritten letters (A-Z, a-z), words with automatic word-gap spacing,
- * and punctuation into clean editable text.
+ * English + STEM vocabulary disambiguation, and punctuation into clean editable text.
  */
 export function recognizeHandwrittenLetters(
   strokes: StrokePoint[][]
@@ -1642,7 +2043,7 @@ export function recognizeHandwrittenLetters(
   const allPts = strokes.flat();
   const totalBox = getStrokeBounds(allPts);
 
-  // Reference tall-character height (90th percentile of cluster heights)
+  // Reference tall-character height (80th percentile of cluster heights)
   const sortedHeights = clusters
     .map((c) => c.box.height)
     .filter((h) => h > 8)
@@ -1655,30 +2056,65 @@ export function recognizeHandwrittenLetters(
   const baselineY =
     clusters.reduce((acc, c) => acc + c.box.maxY, 0) / clusters.length;
 
-  let output = '';
+  // Group clusters into word chunks separated by horizontal spaces (> 1.05x refHeight)
+  const wordClusterGroups: SymbolCandidate[][][] = [[]];
   for (let i = 0; i < clusters.length; i++) {
-    const ch = classifyLetterSymbolCluster(clusters[i], refHeight, baselineY);
+    const cands = classifyLetterSymbolCandidates(clusters[i], refHeight, baselineY);
+    const topCh = cands[0].ch;
     if (i > 0) {
       const gapX = clusters[i].box.minX - clusters[i - 1].box.maxX;
-      const isPunct = ch === '.' || ch === '!' || ch === '?';
-      // Insert space only when horizontal gap exceeds ~1.05x reference letter height (word boundary, not narrow 'i'/'l' kerning!)
+      const isPunct = topCh === '.' || topCh === '!' || topCh === '?';
       if (!isPunct && gapX > refHeight * 1.05) {
-        output += ' ';
+        wordClusterGroups.push([]);
       }
     }
-    output += ch;
+    wordClusterGroups[wordClusterGroups.length - 1].push(cands);
   }
 
-  // Normalize mid-word casing: if first char of a word is uppercase and third+ isn't all-caps, smooth interior false caps
-  const words = output.split(' ').map((w) => {
+  const normalizeWordCasing = (w: string): string => {
     if (w.length <= 2) return w;
-    const upperCount = (w.match(/[A-Z]/g) || []).length;
-    if (upperCount === w.length) return w; // Intentional ALL CAPS acronym (e.g. DNA, ATP, CPU)
+    const lettersOnly = w.replace(/[^a-zA-Z]/g, '');
+    if (lettersOnly.length <= 2) return w;
+    const upperCount = (lettersOnly.match(/[A-Z]/g) || []).length;
+    if (upperCount === lettersOnly.length) return w; // Intentional ALL CAPS acronym (DNA, ATP, CPU)
     return w[0] + w.slice(1).toLowerCase();
-  });
+  };
+
+  const primaryWords: string[] = [];
+  const altWords: string[] = [];
+  let hasDistinctAlt = false;
+
+  for (const group of wordClusterGroups) {
+    if (group.length === 0) continue;
+
+    // Separate trailing punctuation if present
+    const lastTop = group[group.length - 1][0].ch;
+    const hasTrailingPunct =
+      group.length > 1 && (lastTop === '.' || lastTop === '!' || lastTop === '?');
+    const coreGroup = hasTrailingPunct ? group.slice(0, -1) : group;
+    const punctSuffix = hasTrailingPunct ? lastTop : '';
+
+    const refined = refineWordWithLexicon(coreGroup);
+    const prim = normalizeWordCasing(refined.primary) + punctSuffix;
+    const alt = refined.alt
+      ? normalizeWordCasing(refined.alt) + punctSuffix
+      : prim;
+
+    primaryWords.push(prim);
+    if (!hasDistinctAlt && alt !== prim) {
+      altWords.push(alt);
+      hasDistinctAlt = true;
+    } else {
+      altWords.push(prim);
+    }
+  }
+
+  const primaryText = primaryWords.join(' ');
+  const altText = hasDistinctAlt ? altWords.join(' ') : null;
 
   return {
-    text: words.join(' '),
+    text: primaryText,
+    altText: altText && altText !== primaryText ? altText : null,
     box: totalBox,
   };
 }

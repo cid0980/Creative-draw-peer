@@ -11,6 +11,7 @@ import { TopHeader } from './components/TopHeader';
 import { BottomDock, type PenRecognitionMode } from './components/BottomDock';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
 import { PeerRadarOverlay } from './components/PeerRadarOverlay';
+import { preloadHandwritingModels } from './utils/neuralModel';
 import type { InkColorKey, ShapeVariant, StrokeWeight, TextElement, ToolType } from './types';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -87,6 +88,8 @@ export default function App() {
   };
 
   onMount(() => {
+    void preloadHandwritingModels();
+
     const onHashChange = () => {
       const nextRoom = resolvePersistentRoomId();
       if (nextRoom !== roomId()) {
