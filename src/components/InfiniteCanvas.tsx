@@ -260,7 +260,7 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
       .filter((e): e is ConnectorElement => e.type === 'connector')
   );
 
-  // Mobile Keyboard Protection (< 768px)
+  // Mobile Keyboard Protection (< 768px) — uses visualViewport height so text stays clearly visible above keyboard
   const handleFocusMobileProtect = (el: {
     x: number;
     y: number;
@@ -268,18 +268,25 @@ export function InfiniteCanvas(props: InfiniteCanvasProps) {
     height: number;
   }) => {
     if (window.innerWidth >= 768) return;
-    const cam = props.workspace.camera;
-    const targetScreenX = window.innerWidth * 0.5;
-    const targetScreenY = window.innerHeight * 0.28;
-    const centerWX = el.x + el.width / 2;
-    const centerWY = el.y + el.height / 2;
-    props.workspace.setCameraImmediate(
-      {
-        x: targetScreenX - centerWX * cam.zoom,
-        y: targetScreenY - centerWY * cam.zoom,
-      },
-      true
-    );
+    const adjustToVisibleArea = () => {
+      const cam = props.workspace.camera;
+      const visibleH = window.visualViewport
+        ? window.visualViewport.height
+        : window.innerHeight * 0.52;
+      const targetScreenX = window.innerWidth * 0.5;
+      const targetScreenY = Math.max(88, visibleH * 0.36);
+      const centerWX = el.x + el.width / 2;
+      const centerWY = el.y + el.height / 2;
+      props.workspace.setCameraImmediate(
+        {
+          x: targetScreenX - centerWX * cam.zoom,
+          y: targetScreenY - centerWY * cam.zoom,
+        },
+        true
+      );
+    };
+    adjustToVisibleArea();
+    window.setTimeout(adjustToVisibleArea, 260);
   };
 
   const startElementDrag = (id: string, e: PointerEvent) => {

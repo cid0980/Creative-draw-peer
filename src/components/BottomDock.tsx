@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import {
   ALargeSmall,
   ArrowUpRight,
@@ -6,6 +6,7 @@ import {
   Calculator,
   Compass,
   Crosshair,
+  Delete,
   Download,
   Eraser,
   FlaskConical,
@@ -59,6 +60,29 @@ export function BottomDock(props: BottomDockProps) {
   const [mathModalOpen, setMathModalOpen] = createSignal(false);
   const [activeCategory, setActiveCategory] = createSignal<StampCategory>('shapes');
   const [mathInput, setMathInput] = createSignal('');
+  const [keyboardOffsetPx, setKeyboardOffsetPx] = createSignal(0);
+  let mathInputRef: HTMLInputElement | undefined;
+
+  // Track Android / iOS on-screen virtual keyboard height so BottomDock & Calculator never get covered
+  onMount(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const updateKeyboardOffset = () => {
+      const occluded = Math.max(
+        0,
+        Math.round(window.innerHeight - vv.height - vv.offsetTop)
+      );
+      setKeyboardOffsetPx(occluded > 40 ? occluded : 0);
+    };
+
+    vv.addEventListener('resize', updateKeyboardOffset);
+    vv.addEventListener('scroll', updateKeyboardOffset);
+    onCleanup(() => {
+      vv.removeEventListener('resize', updateKeyboardOffset);
+      vv.removeEventListener('scroll', updateKeyboardOffset);
+    });
+  });
 
   const showContextualSubPill = () => {
     const t = props.activeTool();
@@ -86,7 +110,8 @@ export function BottomDock(props: BottomDockProps) {
     setMathModalOpen(false);
   };
 
-  const quickMathTokens = ['+', '-', '×', '÷', '√(', '^2', '(', ')', 'pi', '='];
+  const quickMathTokens = ['+', '-', '×', '÷', '√(', '^', '(', ')', 'pi', 'sin(', 'cos(', 'log('];
+  const keypadDigits = ['7', '8', '9', '4', '5', '6', '1', '2', '3', '0', '.'];
 
   const tools: Array<{ id: ToolType; label: string; renderIcon: () => any }> = [
     {
@@ -122,112 +147,169 @@ export function BottomDock(props: BottomDockProps) {
   ];
 
   return (
-    <div
-      class="pointer-events-none fixed right-0 bottom-0 left-0 z-30 flex flex-col items-center px-2"
-      style={{
-        gap: '8px',
-        'padding-bottom': 'max(10px, env(safe-area-inset-bottom, 10px))',
-      }}
-    >
-      {/* Non-intrusive PWA Install Recommendation Pill */}
-      <Show when={props.showInstallBanner()}>
-        <div class="studio-island pointer-events-auto flex items-center gap-2 rounded-full px-3 py-1.5">
-          <Download
-            size={14}
-            strokeWidth={1.75}
-            style={{ color: 'var(--accent-local)' }}
-          />
-          <span class="text-[11px] font-medium">
-            Install Studio for fullscreen offline access
-          </span>
-          <button
-            type="button"
-            class="studio-btn h-6 px-2.5 text-[11px] font-semibold"
-            style={{
-              'background-color': 'var(--accent-local)',
-              color: '#FFFFFF',
-            }}
-            onClick={props.onInstallPwa}
+    <>
+      {/* Top-Pinned Equation Solver Modal (Always stays in upper screen above mobile keyboard!) */}
+      <Show when={mathModalOpen()}>
+        <div
+          class="fixed inset-x-0 top-0 z-40 flex justify-center px-3 pt-14"
+          style={{
+            'padding-top': 'max(54px, calc(env(safe-area-inset-top, 10px) + 48px))',
+          }}
+          onPointerDown={() => setMathModalOpen(false)}
+        >
+          <div
+            class="studio-island pointer-events-auto w-full max-w-sm rounded-2xl p-3"
+            onPointerDown={(e) => e.stopPropagation()}
           >
-            Install
-          </button>
-          <button
-            type="button"
-            class="studio-btn h-6 w-6"
-            onClick={props.onDismissInstallBanner}
-            aria-label="Dismiss install banner"
-          >
-            <X size={13} strokeWidth={1.75} />
-          </button>
+            <div class="mb-2 flex items-center justify-between">
+              <span class="text-[12px] font-semibold">
+                Equation Calculator (places solved card on board)
+              </span>
+              <button
+                type="button"
+                class="studio-btn h-6 w-6"
+                onClick={() => setMathModalOpen(false)}
+                aria-label="Close solver"
+              >
+                <X size={14} strokeWidth={1.75} />
+              </button>
+            </div>
+
+            <form onSubmit={handleInsertCalculatedMath} class="flex flex-col gap-2">
+              <div class="flex items-center gap-1.5">
+                <input
+                  ref={mathInputRef}
+                  type="text"
+                  value={mathInput()}
+                  onInput={(e) => setMathInput(e.currentTarget.value)}
+                  placeholder="Type or tap: 1+1, 24/3, sqrt(144)"
+                  class="studio-input min-w-0 flex-1 text-[14px]"
+                />
+                <button
+                  type="button"
+                  class="studio-btn h-9 w-9"
+                  style={{ border: 'var(--border-hairline)' }}
+                  onClick={() => setMathInput((prev) => prev.slice(0, -1))}
+                  title="Backspace"
+                  aria-label="Backspace"
+                >
+                  <Delete size={14} strokeWidth={1.75} />
+                </button>
+                <button
+                  type="submit"
+                  class="studio-btn h-9 px-3 text-[12px] font-semibold"
+                  style={{
+                    'background-color': 'var(--accent-local)',
+                    color: '#FFFFFF',
+                  }}
+                >
+                  Place {mathPreviewAnswer() !== null ? `= ${mathPreviewAnswer()}` : ''}
+                </button>
+              </div>
+
+              {/* Built-in Touch Number & Operator Pad (usable even without opening system keyboard) */}
+              <div class="grid grid-cols-6 gap-1">
+                <For each={keypadDigits}>
+                  {(d) => (
+                    <button
+                      type="button"
+                      class="studio-btn studio-mono h-8 text-[13px] font-semibold"
+                      style={{
+                        border: 'var(--border-hairline)',
+                        'background-color': 'var(--bg-canvas)',
+                      }}
+                      onClick={() => setMathInput((prev) => prev + d)}
+                    >
+                      {d}
+                    </button>
+                  )}
+                </For>
+                <button
+                  type="button"
+                  class="studio-btn studio-mono h-8 text-[11px] font-semibold"
+                  style={{
+                    border: 'var(--border-hairline)',
+                    color: '#E11D48',
+                  }}
+                  onClick={() => setMathInput('')}
+                >
+                  CLR
+                </button>
+              </div>
+
+              <div class="flex flex-wrap gap-1">
+                <For each={quickMathTokens}>
+                  {(tok) => (
+                    <button
+                      type="button"
+                      class="studio-btn studio-mono h-7 px-2 text-[12px]"
+                      style={{ border: 'var(--border-hairline)' }}
+                      onClick={() => setMathInput((prev) => prev + tok)}
+                    >
+                      {tok}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </form>
+          </div>
         </div>
       </Show>
 
-      {/* Return to Peer View pill when unfollowed */}
-      <Show when={props.showSnapBack()}>
-        <button
-          type="button"
-          class="studio-island pointer-events-auto flex items-center gap-2 rounded-full px-3.5 py-2 text-[12px] font-medium cursor-pointer transition-transform active:scale-95"
-          style={{ color: 'var(--accent-peer)' }}
-          onClick={props.onSnapBack}
-        >
-          <Crosshair size={15} strokeWidth={1.75} />
-          <span>Return to Peer View</span>
-        </button>
-      </Show>
-
-      {/* Quick Equation Solver Builder Popover */}
-      <Show when={mathModalOpen()}>
-        <div class="studio-island pointer-events-auto w-full max-w-sm rounded-2xl p-3">
-          <div class="mb-2 flex items-center justify-between">
-            <span class="text-[12px] font-semibold">
-              Equation Solver (places solved card on board)
+      <div
+        class="pointer-events-none fixed right-0 bottom-0 left-0 z-30 flex flex-col items-center px-2"
+        style={{
+          gap: '8px',
+          bottom: `${keyboardOffsetPx()}px`,
+          'padding-bottom': 'max(10px, env(safe-area-inset-bottom, 10px))',
+          transition: 'bottom 120ms ease-out',
+        }}
+      >
+        {/* Non-intrusive PWA Install Recommendation Pill */}
+        <Show when={props.showInstallBanner() && keyboardOffsetPx() === 0}>
+          <div class="studio-island pointer-events-auto flex items-center gap-2 rounded-full px-3 py-1.5">
+            <Download
+              size={14}
+              strokeWidth={1.75}
+              style={{ color: 'var(--accent-local)' }}
+            />
+            <span class="text-[11px] font-medium">
+              Install Studio for fullscreen offline access
             </span>
             <button
               type="button"
-              class="studio-btn h-6 w-6"
-              onClick={() => setMathModalOpen(false)}
-              aria-label="Close solver"
+              class="studio-btn h-6 px-2.5 text-[11px] font-semibold"
+              style={{
+                'background-color': 'var(--accent-local)',
+                color: '#FFFFFF',
+              }}
+              onClick={props.onInstallPwa}
             >
-              <X size={14} strokeWidth={1.75} />
+              Install
+            </button>
+            <button
+              type="button"
+              class="studio-btn h-6 w-6"
+              onClick={props.onDismissInstallBanner}
+              aria-label="Dismiss install banner"
+            >
+              <X size={13} strokeWidth={1.75} />
             </button>
           </div>
-          <form onSubmit={handleInsertCalculatedMath} class="flex flex-col gap-2">
-            <div class="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={mathInput()}
-                onInput={(e) => setMathInput(e.currentTarget.value)}
-                placeholder="e.g. 1+1, 24/3, sqrt(144), 2^8"
-                class="studio-input min-w-0 flex-1 text-[13px]"
-              />
-              <button
-                type="submit"
-                class="studio-btn h-8 px-3 text-[12px] font-semibold"
-                style={{
-                  'background-color': 'var(--accent-local)',
-                  color: '#FFFFFF',
-                }}
-              >
-                Place {mathPreviewAnswer() !== null ? `= ${mathPreviewAnswer()}` : ''}
-              </button>
-            </div>
-            <div class="flex flex-wrap gap-1">
-              <For each={quickMathTokens}>
-                {(tok) => (
-                  <button
-                    type="button"
-                    class="studio-btn studio-mono h-7 px-2 text-[12px]"
-                    style={{ border: 'var(--border-hairline)' }}
-                    onClick={() => setMathInput((prev) => prev + tok)}
-                  >
-                    {tok}
-                  </button>
-                )}
-              </For>
-            </div>
-          </form>
-        </div>
-      </Show>
+        </Show>
+
+        {/* Return to Peer View pill when unfollowed */}
+        <Show when={props.showSnapBack()}>
+          <button
+            type="button"
+            class="studio-island pointer-events-auto flex items-center gap-2 rounded-full px-3.5 py-2 text-[12px] font-medium cursor-pointer transition-transform active:scale-95"
+            style={{ color: 'var(--accent-peer)' }}
+            onClick={props.onSnapBack}
+          >
+            <Crosshair size={15} strokeWidth={1.75} />
+            <span>Return to Peer View</span>
+          </button>
+        </Show>
 
       {/* Teaching Stamp Library Drawer (Shapes / Math / Physics / Chemistry) */}
       <Show when={props.activeTool() === 'shape' && libraryOpen()}>
@@ -525,5 +607,6 @@ export function BottomDock(props: BottomDockProps) {
         </button>
       </div>
     </div>
+    </>
   );
 }
